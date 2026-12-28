@@ -42,19 +42,22 @@ jobs:
       - name: Verify read-only health via the Windows CLI
         run: |
           set -euo pipefail
-          timeout 240 docker run --rm -i --network none --cap-drop ALL --user winebot \
-            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec 'xvfb-run -a bash -se' <<'SH'
+          cat >stage/check.sh <<'SH'
           scratch=$(mktemp -d)
           cd "$scratch"
           export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=err+module WINEDLLOVERRIDES="mscoree,mshtml="
           wine --version | grep -E '^wine-(1[1-9]|[2-9][0-9])\.'
-          trap 'wineserver -k || true' EXIT
-          wineboot -u
+          trap 'timeout -k 2 6 wineserver -k || true' EXIT
+          echo "Starting prefix"
           wine /fixture/wininspectd.exe --no-config --headless --read-only --no-clipboard --no-discovery --no-mdns --bind 127.0.0.1 --ipv4 --port 0 --pipe-name wi-fixture >daemon.log 2>&1 &
           daemon=$!
-          for attempt in {1..20}; do
+          for attempt in {1..6}; do
+            echo "CLI attempt $attempt"
+            if [ "$attempt" = 1 ]; then sleep 12; else sleep 2; fi
+            grep -q 'Named Pipe listener created' daemon.log && echo "Listener created" || true
+            grep -q 'Failed to create Named Pipe' daemon.log && exit 1 || true
             kill -0 "$daemon" || { echo "daemon stopped"; exit 1; }
-            if timeout 8 wine /fixture/wininspect.exe health --pipe wi-fixture --json >reply.json; then
+            if timeout -k 2 8 wine /fixture/wininspect.exe health --pipe wi-fixture --json >reply.json; then
               python3 -c 'import json; r=json.load(open("reply.json")); assert r.get("id")=="cli-1" and r.get("ok") is True and isinstance(r.get("result"),dict)'
               echo "PASS Wine Windows CLI and correlated named pipe health"
               exit 0
@@ -63,3 +66,5 @@ jobs:
           done
           exit 1
           SH
+          timeout -k 5 150 docker run --rm --network none --cap-drop ALL --user winebot \
+            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec 'xvfb-run -a bash -e /fixture/check.sh'
