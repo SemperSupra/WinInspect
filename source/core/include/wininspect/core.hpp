@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Mark E. DeYoung
 
 #include "backend.hpp"
+#include "observer.hpp"
 #include "tinyjson.hpp"
 #include "logger.hpp"
 #include "metrics.hpp"
@@ -30,6 +31,8 @@ namespace wininspect {
     std::string error_code;
     std::string error_message;
     json::Object metrics;
+    // Optional structured failure evidence. Legacy errors omit this field.
+    json::Value error_data;
 
     json::Object to_json_obj(bool canonical) const;
   };
@@ -50,6 +53,28 @@ namespace wininspect {
     // Read-only mode — blocks all mutating methods
     void set_read_only(bool v) { read_only_ = v; }
     bool is_read_only() const { return read_only_; }
+
+    // Process-local, read-only WinEvent source shared by all daemon transports.
+    // CoreEngine does not own the source or grant target/actuation authority.
+    void set_observer(ObserverService* source) { observer_ = source; }
+
+    // Daemon-owned executor wraps the *actual backend action* under an
+    // authority fence; pre-dispatch boolean approval alone is racy.
+    // Trusted transport code must install this callback, never RPC JSON.
+    using InputExecutor = std::function<bool(const CoreRequest&,
+                                              const std::function<void()>&)>;
+    void require_input_executor(bool required) { input_executor_required_ = required; }
+    void set_input_executor(InputExecutor executor) {
+      input_executor_ = std::move(executor);
+    }
+
+    // Daemon-owned, non-blocking request admission only. A true return does
+    // NOT mean the reply was flushed or shutdown completed. The daemon must
+    // implement the separate post-send drain transition before installing it.
+    using ShutdownRequest = std::function<bool()>;
+    void set_shutdown_request(ShutdownRequest request) {
+      shutdown_request_ = std::move(request);
+    }
 
     // Optional audit hook — called after every dispatch when set.
     // Set by the daemon layer to log every RPC call to the audit trail.
@@ -96,6 +121,10 @@ namespace wininspect {
     std::string deployment_ = "interactive";
     std::string license_type_ = "noncommercial";
     bool read_only_ = false;
+    ObserverService* observer_ = nullptr;
+    bool input_executor_required_ = false;
+    InputExecutor input_executor_;
+    ShutdownRequest shutdown_request_;
 
     // Session recording state
     struct RecordingState

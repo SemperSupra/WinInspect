@@ -44,12 +44,17 @@ RequestExecutionLevel user
 !insertmacro MUI_PAGE_WELCOME
 
 ; License pages — one per type, skipped by pre-callback based on $license_type.
-; Uses native Page command (not MUI) for precise pre-callback control.
-LicenseForceSelection checkbox "I accept the license terms"
-LicenseData "..\assets\license\polyform-nc-1.0.0.txt"
-Page license preLicenseNC "" ""
-LicenseData "..\assets\license\commercial.txt"
-Page license preLicenseCommercial "" ""
+; Scope data and acceptance to each page; global LicenseData is a shared default.
+PageEx license
+  LicenseForceSelection checkbox "I accept the license terms"
+  LicenseData "..\assets\license\polyform-nc-1.0.0.txt"
+  PageCallbacks preLicenseNC "" ""
+PageExEnd
+PageEx license
+  LicenseForceSelection checkbox "I accept the license terms"
+  LicenseData "..\assets\license\commercial.txt"
+  PageCallbacks preLicenseCommercial "" ""
+PageExEnd
 
 !insertmacro MUI_PAGE_DIRECTORY
 !define MUI_PAGE_HEADER_TEXT "Choose Components"
@@ -91,6 +96,36 @@ Var existing_method    ; "none", "nsis", "chocolatey", "portable", "zip"
 
 ; ── Sections ─────────────────────────────────────────────────────────────────
 
+; Bounded preflight: do not begin package mutation while an existing payload
+; file is already locked or not writable. Run after directory selection, before
+; even the optional prerequisite. This is not a transactional upgrade guarantee.
+!macro PreflightPayloadFile NAME
+  ${If} ${FileExists} "$INSTDIR\${NAME}"
+    ClearErrors
+    FileOpen $R4 "$INSTDIR\${NAME}" a
+    ${If} ${Errors}
+      DetailPrint "WinInspect update blocked: cannot open ${NAME} for replacement."
+      SetErrorLevel 2
+      Abort "Close WinInspect or release the locked file, then retry."
+    ${EndIf}
+    FileClose $R4
+  ${EndIf}
+!macroend
+
+Section "-Payload preflight"
+  SectionIn RO
+  Push $R4
+  !insertmacro PreflightPayloadFile "wininspectd.exe"
+  !insertmacro PreflightPayloadFile "wininspect.exe"
+  !insertmacro PreflightPayloadFile "wininspect-gui.exe"
+  !insertmacro PreflightPayloadFile "uninstall.exe"
+  !insertmacro PreflightPayloadFile "config.default.json"
+  !insertmacro PreflightPayloadFile "LICENSE"
+  !insertmacro PreflightPayloadFile "install.json"
+  Pop $R4
+SectionEnd
+
+!ifndef STATIC_MSVC_RUNTIME
 Section "-Prerequisite" SecPrereq
   DetailPrint "Checking Visual C++ 2022 Redistributable..."
   IfFileExists "$WINDIR\System32\vcruntime140.dll" vc_installed vc_install
@@ -111,6 +146,8 @@ vc_installed:
   DetailPrint "VC++ runtime already present"
 vc_done:
 SectionEnd
+
+!endif
 
 Section "Daemon" SecDaemon
   SectionIn RO
@@ -350,41 +387,22 @@ FunctionEnd
 
 ; ── Initialization (after sections so section constants are available) ───────
 Function .onInit
-  ; Scan command line for /FLEET and /INTERACTIVE.
-  ; Default is interactive mode. /INTERACTIVE is explicit; /FLEET selects fleet.
-  ; If both specified, /INTERACTIVE wins.
+  ; Parse only command-line parameters, not the executable path.
+  ; /INTERACTIVE is explicit and wins over /FLEET regardless of ordering.
+  ${GetParameters} $R0
   StrCpy $fleet_mode "0"
-
-  ; Scan for /FLEET
-  StrLen $R0 $CMDLINE
-  StrCpy $R1 0
-fleet_loop:
-  IntCmp $R1 $R0 fleet_done fleet_next fleet_done
-fleet_next:
-  StrCpy $R2 $CMDLINE 6 $R1
-  ${If} $R2 == "/FLEET"
-    StrCpy $fleet_mode "1"
-    Goto fleet_done
-  ${EndIf}
-  IntOp $R1 $R1 + 1
-  Goto fleet_loop
-fleet_done:
   ClearErrors
-
-  ; Scan for /INTERACTIVE (overrides /FLEET if both present)
-  StrLen $R0 $CMDLINE
-  StrCpy $R1 0
-interactive_loop:
-  IntCmp $R1 $R0 interactive_done interactive_next interactive_done
-interactive_next:
-  StrCpy $R2 $CMDLINE 9 $R1
-  ${If} $R2 == "/INTERACTIVE"
-    StrCpy $fleet_mode "0"
-    Goto interactive_done
+  ${GetOptions} $R0 "/FLEET" $R2
+  ${IfNot} ${Errors}
+  ${AndIf} $R2 == ""
+    StrCpy $fleet_mode "1"
   ${EndIf}
-  IntOp $R1 $R1 + 1
-  Goto interactive_loop
-interactive_done:
+  ClearErrors
+  ${GetOptions} $R0 "/INTERACTIVE" $R2
+  ${IfNot} ${Errors}
+  ${AndIf} $R2 == ""
+    StrCpy $fleet_mode "0"
+  ${EndIf}
   ClearErrors
 
   ; Detect Wine — check for wine_get_version export in ntdll.dll
@@ -394,25 +412,17 @@ interactive_done:
     StrCpy $is_wine "1"
   ${EndIf}
 
-  ; Scan for /LICENSE-TYPE <value> (default: noncommercial)
+  ; /LICENSE-TYPE <value> (default: noncommercial).
+  ; Include the separating space to avoid matching longer option names;
+  ; require the complete parsed value rather than a fixed-width substring.
   StrCpy $license_type "noncommercial"
-  StrLen $R0 $CMDLINE
-  StrCpy $R1 0
-license_type_loop:
-  IntCmp $R1 $R0 license_type_done license_type_next license_type_done
-license_type_next:
-  StrCpy $R2 $CMDLINE 12 $R1
-  ${If} $R2 == "/LICENSE-TYPE"
-    IntOp $R3 $R1 + 13
-    StrCpy $R2 $CMDLINE 10 $R3
-    ${If} $R2 == "commercial"
-      StrCpy $license_type "commercial"
-    ${EndIf}
-    Goto license_type_done
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/LICENSE-TYPE " $R2
+  ${IfNot} ${Errors}
+  ${AndIf} $R2 == "commercial"
+    StrCpy $license_type "commercial"
   ${EndIf}
-  IntOp $R1 $R1 + 1
-  Goto license_type_loop
-license_type_done:
   ClearErrors
 
   ; ── Log mode in silent mode ──────────────────────────────────────────
@@ -429,12 +439,13 @@ license_type_done:
   ${If} $existing_method != "none"
     ; We found an existing install — decide what to do
     ${If} $existing_method == "chocolatey"
-      ${IfNot} ${Silent}
-        StrCpy $R0 "This appears to be managed by Chocolatey.$\r$\n$\r$\nPlease use 'choco upgrade wininspect' to update,$\r$\nor uninstall with 'choco uninstall wininspect' first.$\r$\n$\r$\nClick OK to continue or CANCEL to abort."
-        MessageBox MB_OKCANCEL|MB_ICONINFORMATION $R0 /SD IDOK IDOK choco_ok IDCANCEL choco_abort
-choco_abort:
+      ${If} ${Silent}
+        DetailPrint "ABORT: Chocolatey-managed install detected — use 'choco upgrade wininspect' instead"
         Abort
-choco_ok:
+      ${Else}
+        StrCpy $R0 "This appears to be managed by Chocolatey.$\r$\n$\r$\nPlease use 'choco upgrade wininspect' to update,$\r$\nor uninstall with 'choco uninstall wininspect' first."
+        MessageBox MB_OK|MB_ICONSTOP $R0 /SD IDOK
+        Abort
       ${EndIf}
 
     ${ElseIf} $existing_method == "portable"

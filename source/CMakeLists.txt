@@ -1,11 +1,17 @@
 cmake_minimum_required(VERSION 3.22)
 # Version must match core/include/wininspect/types.hpp (WININSPECT_VERSION)
-project(WinInspect VERSION 0.4.0 LANGUAGES CXX)
+project(WinInspect VERSION 0.5.0 LANGUAGES CXX)
 
 enable_testing()
 
 option(WININSPECT_BUILD_TESTS "Build tests" ON)
-option(WININSPECT_USE_OPENSSL "Use OpenSSL for SSH key signing (static linking)" ON)
+option(WININSPECT_BUILD_R14_COMPONENT_TESTS "Register R14 standalone regressions with CTest" ON)
+option(WININSPECT_USE_OPENSSL "Use OpenSSL for TLS and SSH signing (static linking)" ON)
+
+# The Windows installer and portable ZIP must run without a VC++ runtime download.
+if(MSVC AND NOT WININSPECT_BUILD_TESTS)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # Third-party dependencies
 add_subdirectory(third_party/tinyjson)
@@ -31,20 +37,26 @@ endif()
 # Optional OpenSSL dependency (static linking = no DLLs needed at runtime)
 if(WININSPECT_USE_OPENSSL)
   set(OPENSSL_USE_STATIC_LIBS TRUE)
-  find_package(OpenSSL QUIET)
+  # A Windows production build must provide mTLS when OpenSSL is enabled.
+  # Tests and non-Windows builds can still exercise the unavailable backend.
+  if(WIN32 AND NOT WININSPECT_BUILD_TESTS)
+    find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
+  else()
+    find_package(OpenSSL QUIET COMPONENTS SSL Crypto)
+  endif()
   if(OpenSSL_FOUND)
     add_compile_definitions(WININSPECT_HAVE_OPENSSL)
     message(STATUS "OpenSSL found: ${OPENSSL_VERSION} (static)")
   else()
-    message(STATUS "OpenSSL NOT found — SSH key signing will be a stub.")
+    message(STATUS "OpenSSL NOT found — TLS and SSH signing will use stubs.")
     message(STATUS "Install OpenSSL: winget install OpenSSL.OpenSSL")
   endif()
 endif()
 
-add_library(wininspect_core
+set(WININSPECT_CORE_SOURCES
   core/src/core.cpp
+  core/src/observer.cpp
   core/src/fake_backend.cpp
-  core/src/win32_backend.cpp
   core/src/crypto.cpp
   core/src/logger.cpp
   core/src/update.cpp
@@ -59,6 +71,10 @@ add_library(wininspect_core
   core/src/credential_manager.cpp
   core/src/metrics.cpp
 )
+if(WIN32)
+  list(APPEND WININSPECT_CORE_SOURCES core/src/win32_backend.cpp)
+endif()
+add_library(wininspect_core ${WININSPECT_CORE_SOURCES})
 target_include_directories(wininspect_core PUBLIC
   core/include
 )
@@ -70,7 +86,7 @@ if (WIN32)
   # Link Cabinet explicitly for both MSVC and MinGW/Clang. compress.cpp uses
   # the Windows Compression API; #pragma comment(lib, ...) is MSVC-only and
   # does not satisfy cross-toolchain links.
-  target_link_libraries(wininspect_core PUBLIC ole32 oleaut32 uuid bcrypt winhttp dxgi d3d11 ws2_32 advapi32 crypt32 cabinet)
+  target_link_libraries(wininspect_core PUBLIC ole32 oleaut32 uuid bcrypt user32 winhttp dxgi d3d11 ws2_32 advapi32 crypt32 cabinet)
   if(WININSPECT_USE_OPENSSL AND OpenSSL_FOUND)
     target_link_libraries(wininspect_core PUBLIC OpenSSL::Crypto OpenSSL::SSL)
   endif()
@@ -79,9 +95,9 @@ if (WIN32)
   endif()
 endif()
 
-if(WININSPECT_USE_OPENSSL)
+# An unavailable optional crypto provider cannot produce OpenSSL:: targets.
+if(WININSPECT_USE_OPENSSL AND OpenSSL_FOUND)
   target_link_libraries(wininspect_core PUBLIC OpenSSL::Crypto OpenSSL::SSL)
-  # Static linking only — no OpenSSL DLLs needed at runtime.
   # OPENSSL_USE_STATIC_LIBS is set above; FindOpenSSL handles the rest.
 endif()
 
@@ -97,6 +113,17 @@ if(MSVC AND CMAKE_CXX_FLAGS MATCHES "/fsanitize=address")
   )
 endif()
 
+# GNU windres resolves quoted RC binary assets through its include directories.
+# The RC script's icon is relative to resources/, not the out-of-tree build dir.
+# Keep the existing MSVC resource resolution and branding unchanged.
+if(MINGW)
+  # GNU windres runs from the binary directory and cannot resolve the RC's
+  # Windows-style relative icon path. Use a POSIX-style path and the source
+  # root as its resource search directory only for MinGW builds.
+  set_source_files_properties(resources/wininspect.rc PROPERTIES
+    COMPILE_OPTIONS "-DWININSPECT_MINGW_RC;-I${CMAKE_SOURCE_DIR}")
+endif()
+
 if (WIN32)
   add_executable(wininspectd
     daemon/src/server.cpp
@@ -105,6 +132,7 @@ if (WIN32)
     daemon/src/tray.cpp
     daemon/src/tcp_server.cpp
     daemon/src/control_manager.cpp
+    daemon/src/physical_input_monitor.cpp
     daemon/src/rendezvous_http.cpp
     daemon/src/http_server.cpp
     daemon/src/network_config.cpp
@@ -131,7 +159,24 @@ if (WIN32)
 endif()
 
 if (WININSPECT_BUILD_TESTS)
-  add_executable(test_core
+  # Build an independent core archive for fault-injection tests. Production
+  # wininspect_core never compiles WININSPECT_TEST_HOOKS, even when tests are ON.
+  # PRIVATE definitions never propagate to dependent production applications.
+  add_library(wininspect_core_test STATIC ${WININSPECT_CORE_SOURCES})
+  target_include_directories(wininspect_core_test PUBLIC core/include PRIVATE third_party)
+  target_compile_definitions(wininspect_core_test PRIVATE WININSPECT_TEST_HOOKS)
+  if(WIN32)
+    target_link_libraries(wininspect_core_test PUBLIC
+      ole32 oleaut32 uuid bcrypt user32 winhttp dxgi d3d11 ws2_32 advapi32 crypt32 cabinet)
+    if(NOT MSVC)
+      target_link_options(wininspect_core_test PUBLIC -static-libgcc -static-libstdc++)
+    endif()
+  endif()
+  if(WININSPECT_USE_OPENSSL AND OpenSSL_FOUND)
+    target_link_libraries(wininspect_core_test PUBLIC OpenSSL::Crypto OpenSSL::SSL)
+  endif()
+
+  set(WININSPECT_CORE_TEST_SOURCES
     core/tests/main.cpp
     core/tests/test_core_idempotence.cpp
     core/tests/test_trace_replay.cpp
@@ -139,25 +184,35 @@ if (WININSPECT_BUILD_TESTS)
     core/tests/test_crypto.cpp
     core/tests/test_uia.cpp
     core/tests/test_contract_methods.cpp
+    core/tests/test_observer_contract.cpp
     core/tests/test_cli_contract.cpp
     core/tests/test_properties.cpp
     core/tests/test_fuzz.cpp
     core/tests/test_http.cpp
     core/tests/test_tcp_protocol.cpp
     core/tests/test_control.cpp
+    core/tests/test_role_policy_freshness.cpp
     core/tests/test_credential.cpp
+    core/tests/test_credential_security_portable.cpp
     core/tests/test_config.cpp
-    core/tests/test_tls.cpp
     core/tests/test_metrics.cpp
     core/tests/test_stress.cpp
     core/tests/test_mdns.cpp
-    core/tests/test_rendezvous.cpp
-    daemon/src/rendezvous_http.cpp
+    core/tests/test_tls.cpp
     daemon/src/control_manager.cpp
-    daemon/src/network_config.cpp
   )
+  if(WIN32)
+    list(APPEND WININSPECT_CORE_TEST_SOURCES
+      core/tests/test_rendezvous.cpp
+      daemon/src/physical_input_monitor.cpp
+      daemon/src/rendezvous_http.cpp
+      daemon/src/network_config.cpp
+    )
+  endif()
+  add_executable(test_core ${WININSPECT_CORE_TEST_SOURCES})
   target_include_directories(test_core PRIVATE core/include third_party third_party/rapidcheck daemon/include daemon/src)
-  target_link_libraries(test_core PRIVATE wininspect_core)
+  target_compile_definitions(test_core PRIVATE WININSPECT_TEST_HOOKS)
+  target_link_libraries(test_core PRIVATE wininspect_core_test)
   add_test(NAME test_core COMMAND test_core WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
   add_executable(test_gui_viewmodel
@@ -169,15 +224,31 @@ if (WININSPECT_BUILD_TESTS)
   target_link_libraries(test_gui_viewmodel PRIVATE wininspect_core)
   add_test(NAME test_gui_viewmodel COMMAND test_gui_viewmodel WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
-  add_executable(test_discovery
-    daemon/src/test_discovery.cpp
-  )
-  target_include_directories(test_discovery PRIVATE core/include)
-  target_link_libraries(test_discovery PRIVATE ws2_32)
-  if(NOT MSVC)
-    target_link_options(test_discovery PUBLIC -static-libgcc -static-libstdc++)
+  if(WIN32)
+    add_executable(test_discovery
+      daemon/src/test_discovery.cpp
+    )
+    target_include_directories(test_discovery PRIVATE core/include)
+    target_link_libraries(test_discovery PRIVATE ws2_32)
+    if(NOT MSVC)
+      target_link_options(test_discovery PUBLIC -static-libgcc -static-libstdc++)
+    endif()
+    add_test(NAME test_discovery COMMAND test_discovery WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   endif()
-  add_test(NAME test_discovery COMMAND test_discovery WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+  if(WININSPECT_BUILD_R14_COMPONENT_TESTS)
+    # Retain optional provider semantics in the root build. The standalone
+    # qualification entrypoint requires OpenSSL and its CLI for its TLS fixture.
+    if(UNIX AND NOT WIN32)
+      find_program(R14_OPENSSL_EXECUTABLE NAMES openssl)
+      if(NOT (WININSPECT_USE_OPENSSL AND OpenSSL_FOUND AND R14_OPENSSL_EXECUTABLE))
+        set(WININSPECT_R14_ENABLE_TLS_TEST OFF)
+      endif()
+    endif()
+    add_subdirectory(tests/qualification)
+  else()
+    message(WARNING "R14 component suite explicitly disabled; no component qualification credit")
+  endif()
 
   add_executable(benchmarks
     core/tests/benchmarks.cpp

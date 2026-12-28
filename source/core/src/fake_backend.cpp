@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Mark E. DeYoung
 
 #include "wininspect/fake_backend.hpp"
+#include "wininspect/capture_layout.hpp"
+#include "wininspect/base64.hpp"
 #include <algorithm>
+#include <iterator>
 
 namespace wininspect {
 
@@ -32,9 +35,23 @@ namespace wininspect {
     // Fake backend doesn't currently use dynamic limits, but needs to implement the interface
   }
 
+  void FakeBackend::set_snapshot_script(std::vector<Snapshot> snapshots)
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    snapshot_script_ = std::move(snapshots);
+    snapshot_index_ = 0;
+  }
+
   Snapshot FakeBackend::capture_snapshot()
   {
     std::lock_guard<std::mutex> lk(mu_);
+    if (!snapshot_script_.empty()) {
+      Snapshot s = snapshot_script_[snapshot_index_];
+      if (snapshot_index_ + 1 < snapshot_script_.size())
+        ++snapshot_index_;
+      std::sort(s.top.begin(), s.top.end());
+      return s;
+    }
     Snapshot s;
     if (!empty_windows_) {
       for (const auto& [hwnd, w] : w_) {
@@ -181,9 +198,12 @@ namespace wininspect {
     return Color{255, 0, 0};
   }
 
-  std::optional<ScreenCapture> FakeBackend::capture_screen(Rect)
+  std::optional<ScreenCapture> FakeBackend::capture_screen(Rect region)
   {
-    return ScreenCapture{100, 100, "fake_b64"};
+    const auto layout = capture_layout(region.left, region.top, region.right, region.bottom);
+    if (!layout) return std::nullopt;
+    return ScreenCapture{static_cast<int>(layout->width), static_cast<int>(layout->height),
+                         base64::encode(blank_capture_bmp(*layout))};
   }
 
   std::optional<std::pair<int, int>> FakeBackend::pixel_search(Rect, Color, int)
@@ -210,7 +230,14 @@ namespace wininspect {
 
   ProcessExecResult FakeBackend::execute_process(const std::string&, const std::string&)
   {
-    return {0, "fake output", "", 0};
+    ProcessExecResult result;
+    result.pid = 1; // synthetic identity; never a native process claim
+    result.stdout_str = "fake output";
+    result.exit_code = 0;
+    result.status = ProcessExecStatus::Completed;
+    result.started = result.completed = result.output_complete = true;
+    result.cleanup_verified = result.exit_code_observed = true;
+    return result;
   }
 
   std::optional<FileInfo> FakeBackend::get_file_info(const std::string& path)
@@ -414,34 +441,64 @@ namespace wininspect {
     return true;
   }
 
-  std::vector<UIElementInfo> FakeBackend::inspect_ui_elements(hwnd_u64 parent)
+  // The fake epoch simulates *window identity*, not UI-tree contents.
+  // It increments only on explicit simulated target turnover.
+  static std::string fake_ui_epoch(hwnd_u64 hwnd, std::uint64_t generation)
+  {
+    return "v1:fake:" + std::to_string(hwnd) + ":" + std::to_string(generation);
+  }
+
+  UIInspectResult FakeBackend::inspect_ui_elements(hwnd_u64 parent)
   {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = ui_elements_.find(parent);
     if (it == ui_elements_.end())
       return {};
-    return it->second;
+    const auto generation = ui_target_generation_[parent];
+    return {fake_ui_epoch(parent, generation), it->second, true};
   }
 
-  static bool find_and_invoke(const std::vector<UIElementInfo>& elements, const std::string& id)
+  // Count up to two so duplicate AutomationIds cannot be turned into a
+  // nondeterministic first-match action.
+  static int fake_match_count(const std::vector<UIElementInfo>& elements,
+                              const std::string& id)
   {
+    int matches = 0;
     for (const auto& el : elements) {
       if (el.automation_id == id)
-        return true;
-      if (find_and_invoke(el.children, id))
-        return true;
+        ++matches;
+      if (matches >= 2)
+        return 2;
+      matches += fake_match_count(el.children, id);
+      if (matches >= 2)
+        return 2;
     }
-    return false;
+    return matches;
   }
 
-  bool FakeBackend::invoke_ui_element(hwnd_u64 hwnd, const std::string& automation_id)
+  UIInvokeResult FakeBackend::invoke_ui_element(hwnd_u64 hwnd,
+                                                const std::string& automation_id,
+                                                const std::string& expected_target_epoch)
   {
     std::lock_guard<std::mutex> lk(mu_);
-    injected_events_.push_back("invoke_ui_element:" + automation_id);
-    auto it = ui_elements_.find(hwnd);
+    if (automation_id.empty())
+      return {UIInvokeStatus::InvalidSelector};
+    const auto it = ui_elements_.find(hwnd);
     if (it == ui_elements_.end())
-      return false;
-    return find_and_invoke(it->second, automation_id);
+      return {UIInvokeStatus::TargetUnavailable};
+    if (expected_target_epoch != fake_ui_epoch(hwnd, ui_target_generation_[hwnd]))
+      return {UIInvokeStatus::StaleTarget};
+    const int matches = fake_match_count(it->second, automation_id);
+    if (!matches)
+      return {UIInvokeStatus::NotFound};
+    if (matches > 1)
+      return {UIInvokeStatus::Ambiguous};
+    injected_events_.push_back("invoke_ui_element:" + automation_id);
+    // Synthetic provider may report failure after touching the control.
+    // The request remains non-repeatable until an independent observation.
+    if (fail_next("ui.invoke.post_action"))
+      return {UIInvokeStatus::OutcomeUnknown};
+    return {UIInvokeStatus::Invoked};
   }
 
   Capabilities FakeBackend::get_capabilities()
@@ -513,7 +570,16 @@ namespace wininspect {
   void FakeBackend::add_fake_ui_element(hwnd_u64 parent, const UIElementInfo& info)
   {
     std::lock_guard<std::mutex> lk(mu_);
+    if (ui_target_generation_[parent] == 0)
+      ui_target_generation_[parent] = 1;
     ui_elements_[parent].push_back(info);
+  }
+
+  void FakeBackend::advance_fake_ui_target(hwnd_u64 parent)
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (ui_target_generation_[parent] > 0)
+      ++ui_target_generation_[parent];
   }
 
   std::vector<std::string> FakeBackend::get_injected_events() const
@@ -528,9 +594,25 @@ namespace wininspect {
     injected_events_.clear();
   }
 
-  std::vector<Event> FakeBackend::poll_events(const Snapshot&, const Snapshot&)
+  std::vector<Event> FakeBackend::poll_events(const Snapshot& old_snap,
+                                              const Snapshot& new_snap)
   {
-    return {}; // Placeholder
+    // Synthetic snapshot delta only; no live WinEvent assertion or target trust.
+    std::vector<hwnd_u64> before = old_snap.top;
+    std::vector<hwnd_u64> after = new_snap.top;
+    std::sort(before.begin(), before.end());
+    std::sort(after.begin(), after.end());
+    std::vector<hwnd_u64> appeared, disappeared;
+    std::set_difference(after.begin(), after.end(), before.begin(), before.end(),
+                        std::back_inserter(appeared));
+    std::set_difference(before.begin(), before.end(), after.begin(), after.end(),
+                        std::back_inserter(disappeared));
+    std::vector<Event> events;
+    for (const auto hwnd : appeared)
+      events.push_back(Event{0, "window.created", hwnd, ""});
+    for (const auto hwnd : disappeared)
+      events.push_back(Event{0, "window.destroyed", hwnd, ""});
+    return events;
   }
 
 } // namespace wininspect

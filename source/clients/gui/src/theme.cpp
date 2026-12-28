@@ -11,27 +11,38 @@ ThemeManager::ThemeManager()
   create_brushes();
 }
 
+ThemeManager::~ThemeManager()
+{
+  destroy_brushes();
+}
+
 void ThemeManager::set_mode(ThemeMode mode)
 {
   mode_ = mode;
-  if (mode == ThemeMode::Light)
-    current_ = light_;
-  else if (mode == ThemeMode::Dark)
-    current_ = dark_;
-  else
-    refresh_from_system(); // System → read registry
+  refresh_from_system();
   create_brushes();
 }
 
 void ThemeManager::refresh_from_system()
 {
-  if (mode_ == ThemeMode::System) {
-    if (system_uses_light_theme())
-      current_ = light_;
-    else
-      current_ = dark_;
+  // Windows contrast themes take precedence over the saved user preference.
+  // When disabled, restore that preference rather than forcing System.
+  HIGHCONTRASTW hc{};
+  hc.cbSize = sizeof(hc);
+  high_contrast_ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)
+                   && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+  if (high_contrast_) {
+    const auto background = GetSysColor(COLOR_WINDOW);
+    const auto text = GetSysColor(COLOR_WINDOWTEXT);
+    const auto selected = GetSysColor(COLOR_HIGHLIGHT);
+    current_ = {background, background, background, text, text, text,
+                GetSysColor(COLOR_HOTLIGHT), selected, selected, text, text, text};
+    return;
   }
-  // If not System mode, current_ is already correct from set_mode()
+  if (mode_ == ThemeMode::Light || (mode_ == ThemeMode::System && system_uses_light_theme()))
+    current_ = light_;
+  else
+    current_ = dark_;
 }
 
 bool ThemeManager::system_uses_light_theme()

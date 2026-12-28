@@ -2,10 +2,16 @@
 // Copyright (c) 2026 Mark E. DeYoung
 
 #include "wininspect/websocket.hpp"
+#include "wininspect/ws_client_frame.hpp"
 #include "wininspect/tls.hpp"
 #include <sstream>
 #include <cstring>
 #include <array>
+#include <algorithm>
+
+#ifndef _WIN32
+#include <sys/socket.h>
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -23,15 +29,15 @@ namespace wininspect {
   {
 #ifdef _WIN32
     BCRYPT_ALG_HANDLE hAlg = nullptr;
-    BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA1_ALGORITHM, nullptr, 0);
-    DWORD hash_len = 0, result_len = 0;
-    BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, (PUCHAR)&hash_len, sizeof(hash_len), &result_len,
-                      0);
-    std::vector<uint8_t> hash(hash_len);
-    BCryptHash(hAlg, nullptr, 0, (PUCHAR)data.data(), (ULONG)data.size(), hash.data(),
-               (ULONG)hash.size());
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA1_ALGORITHM, nullptr, 0) < 0)
+      return {};
+    std::array<uint8_t, 20> digest{};
+    const auto status = BCryptHash(hAlg, nullptr, 0, (PUCHAR)data.data(),
+                                   static_cast<ULONG>(data.size()), digest.data(),
+                                   static_cast<ULONG>(digest.size()));
     BCryptCloseAlgorithmProvider(hAlg, 0);
-    return hash;
+    if (status < 0) return {};
+    return std::vector<uint8_t>(digest.begin(), digest.end());
 #else
     (void)data;
     return {};
@@ -75,6 +81,7 @@ namespace wininspect {
   std::string ws_upgrade_response(const std::string& key)
   {
     auto accept = ws_accept_key(key);
+    if (accept.size() != 28) return {}; // never issue 101 with an invalid digest
     std::ostringstream ss;
     ss << "HTTP/1.1 101 Switching Protocols\r\n"
        << "Upgrade: websocket\r\n"
@@ -133,139 +140,98 @@ namespace wininspect {
 
   // ── Send Frame ──────────────────────────────────────────────────────────────
 
-  bool ws_send_frame(SOCKET s, WsOpcode opcode, const std::string& payload)
+  static bool valid_server_payload(WsOpcode opcode, const std::string& payload)
   {
-    auto frame = ws_encode_frame(opcode, payload);
-    return ::send(s, (const char*)frame.data(), (int)frame.size(), 0) > 0;
+    const auto op = static_cast<uint8_t>(opcode);
+    return payload.size() <= 10 * 1024 * 1024 &&
+           (op == 1 || op == 2 || ((op == 8 || op == 9 || op == 10) && payload.size() <= 125)) &&
+           !(op == 8 && payload.size() == 1);
   }
 
-  // ── Receive Frame ─────────────────────────────────────────────────────────
+  bool ws_send_frame(SOCKET s, WsOpcode opcode, const std::string& payload)
+  {
+    if (!valid_server_payload(opcode, payload)) return false;
+    const auto frame = ws_encode_frame(opcode, payload);
+    std::size_t sent = 0;
+    while (sent < frame.size()) {
+      const auto count = static_cast<int>((std::min)(frame.size() - sent, std::size_t{65536}));
+      const auto n = ::send(s, reinterpret_cast<const char*>(frame.data() + sent), count, 0);
+      if (n <= 0) return false;
+      sent += static_cast<std::size_t>(n);
+    }
+    return true;
+  }
+
+  // ── Receive Frame ───────────────────────────────────────────────────────────
+
+  static bool plain_recv_exact(SOCKET s, std::uint8_t* dest, std::size_t count)
+  {
+    while (count) {
+      const auto wanted = static_cast<int>((std::min)(count, std::size_t{65536}));
+      const auto n = ::recv(s, reinterpret_cast<char*>(dest), wanted, 0);
+      if (n <= 0) return false;
+      dest += n;
+      count -= static_cast<std::size_t>(n);
+    }
+    return true;
+  }
 
   std::string ws_recv_frame(SOCKET s, WsOpcode& opcode_out)
   {
-    // Read at least 2 bytes for the frame header
-    uint8_t header[2];
-    int r = recv(s, (char*)header, 2, 0);
-    if (r <= 0)
-      return {};
-
-    bool masked = (header[1] & 0x80) != 0;
-    uint64_t payload_len = header[1] & 0x7F;
-    opcode_out = (WsOpcode)(header[0] & 0x0F);
-
-    // Extended payload length
-    if (payload_len == 126) {
-      uint8_t ext[2];
-      if (recv(s, (char*)ext, 2, 0) <= 0)
-        return {};
-      payload_len = ((uint64_t)ext[0] << 8) | ext[1];
-    }
-    else if (payload_len == 127) {
-      uint8_t ext[8];
-      if (recv(s, (char*)ext, 8, 0) <= 0)
-        return {};
-      payload_len = 0;
-      for (int i = 0; i < 8; i++)
-        payload_len = (payload_len << 8) | ext[i];
-    }
-
-    // Masking key (client frames are masked)
-    uint8_t mask[4] = {};
-    if (masked) {
-      if (recv(s, (char*)mask, 4, 0) <= 0)
-        return {};
-    }
-
-    // Read payload
-    if (payload_len > 10 * 1024 * 1024)
-      return {}; // sanity cap
-    std::string payload((size_t)payload_len, '\0');
-    if (payload_len > 0) {
-      if (recv(s, &payload[0], (int)payload_len, 0) <= 0)
-        return {};
-    }
-
-    // Unmask if needed
-    if (masked) {
-      for (size_t i = 0; i < (size_t)payload_len; i++)
-        payload[i] ^= mask[i % 4];
-    }
-
-    return payload;
+    return ws_recv_frame(s, opcode_out, nullptr);
   }
 
-  // ── TLS-aware variants ────────────────────────────────────────────────────
+  // ── TLS-aware variants ──────────────────────────────────────────────────────
 
   bool ws_send_frame(SOCKET s, WsOpcode opcode, const std::string& payload, TlsSession* tls)
   {
-    if (!tls || !tls->is_initialized())
-      return ws_send_frame(s, opcode, payload);
-
-    auto frame = ws_encode_frame(opcode, payload);
-    return tls->send((uintptr_t)s, std::vector<uint8_t>(frame.begin(), frame.end()));
-  }
-
-  // Helper: TLS-aware recv that returns the number of bytes read (like ::recv)
-  static int tls_recv_all(SOCKET s, TlsSession* tls, void* buf, int len)
-  {
-    if (!tls || !tls->is_initialized())
-      return recv(s, (char*)buf, len, 0);
-    std::vector<uint8_t> data;
-    if (!tls->recv((uintptr_t)s, data) || data.empty())
-      return 0;
-    int n = (int)std::min<size_t>(data.size(), (size_t)len);
-    std::memcpy(buf, data.data(), n);
-    return n;
+    if (!tls) return ws_send_frame(s, opcode, payload);
+    // An explicitly selected TLS connection never downgrades to plaintext.
+    if (!tls->is_initialized() || !valid_server_payload(opcode, payload)) return false;
+    return tls->send(static_cast<uintptr_t>(s), ws_encode_frame(opcode, payload));
   }
 
   std::string ws_recv_frame(SOCKET s, WsOpcode& opcode_out, TlsSession* tls)
   {
-    if (!tls || !tls->is_initialized())
-      return ws_recv_frame(s, opcode_out);
+    // Existing callers stop on Close. Use that terminal sentinel on framing
+    // loss too; an empty valid text/control payload retains its actual opcode.
+    opcode_out = WsOpcode::Close;
+    if (tls && !tls->is_initialized()) return {};
+    auto frame = read_ws_client_frame([&](std::uint8_t* dest, std::size_t count) {
+      if (tls) {
+        // recv(vector) could consume bytes belonging to the next field/frame.
+        return tls->recv_exact(static_cast<uintptr_t>(s), dest, static_cast<std::uint32_t>(count));
+      }
+      return plain_recv_exact(s, dest, count);
+    });
+    if (!frame) return {};
+    opcode_out = static_cast<WsOpcode>(frame->opcode);
+    return std::move(frame->payload);
+  }
 
-    uint8_t header[2];
-    if (tls_recv_all(s, tls, header, 2) <= 0)
-      return {};
+  bool ws_send_frame_until(SOCKET s, WsOpcode opcode, const std::string& payload,
+                           TlsSession* tls, IoDeadline deadline)
+  {
+    if (!valid_server_payload(opcode, payload) || IoClock::now() >= deadline) return false;
+    const auto frame = ws_encode_frame(opcode, payload);
+    if (tls) return tls->is_initialized() && tls->set_io_deadline(static_cast<uintptr_t>(s), deadline) &&
+                    tls->send(static_cast<uintptr_t>(s), frame);
+    return io_write_all(s, frame.data(), frame.size(), deadline);
+  }
 
-    bool masked = (header[1] & 0x80) != 0;
-    uint64_t payload_len = header[1] & 0x7F;
-    opcode_out = (WsOpcode)(header[0] & 0x0F);
-
-    if (payload_len == 126) {
-      uint8_t ext[2];
-      if (tls_recv_all(s, tls, ext, 2) <= 0)
-        return {};
-      payload_len = ((uint64_t)ext[0] << 8) | ext[1];
-    }
-    else if (payload_len == 127) {
-      uint8_t ext[8];
-      if (tls_recv_all(s, tls, ext, 8) <= 0)
-        return {};
-      payload_len = 0;
-      for (int i = 0; i < 8; i++)
-        payload_len = (payload_len << 8) | ext[i];
-    }
-
-    uint8_t mask[4] = {};
-    if (masked) {
-      if (tls_recv_all(s, tls, mask, 4) <= 0)
-        return {};
-    }
-
-    if (payload_len > 10 * 1024 * 1024)
-      return {};
-    std::string payload((size_t)payload_len, '\0');
-    if (payload_len > 0) {
-      if (tls_recv_all(s, tls, &payload[0], (int)payload_len) <= 0)
-        return {};
-    }
-
-    if (masked) {
-      for (size_t i = 0; i < (size_t)payload_len; i++)
-        payload[i] ^= mask[i % 4];
-    }
-
-    return payload;
+  std::string ws_recv_frame_until(SOCKET s, WsOpcode& opcode_out,
+                                  TlsSession* tls, IoDeadline deadline)
+  {
+    opcode_out = WsOpcode::Close;
+    if (tls && (!tls->is_initialized() ||
+        !tls->set_io_deadline(static_cast<uintptr_t>(s), deadline))) return {};
+    auto frame = read_ws_client_frame([&](std::uint8_t* dest, std::size_t count) {
+      return tls ? tls->recv_exact(static_cast<uintptr_t>(s), dest, static_cast<std::uint32_t>(count))
+                 : io_read_exact(s, dest, count, deadline);
+    });
+    if (!frame || IoClock::now() >= deadline) return {};
+    opcode_out = static_cast<WsOpcode>(frame->opcode);
+    return std::move(frame->payload);
   }
 
 } // namespace wininspect

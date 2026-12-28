@@ -7,61 +7,177 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 namespace wininspectd {
 
   ControlManager::ControlManager() {}
   ControlManager::~ControlManager() {}
 
+  // Reserve zero as a permanently invalid epoch if the counter exhausts.
+  // Failure is preferable to wrapping and revalidating an old lease.
+  static void advance_generation(std::uint64_t& generation)
+  {
+    if (generation == 0)
+      return;
+    if (generation == std::numeric_limits<std::uint64_t>::max())
+      generation = 0;
+    else
+      ++generation;
+  }
+
+  // Format check is an additional guard at mTLS ingress. Origin is carried
+  // separately and never inferred from this caller-visible string.
+  static bool valid_mtls_identity_shape(const std::string& id)
+  {
+    constexpr std::size_t prefix = 5, digest = 64, nonce = 44;
+    constexpr std::size_t separator = prefix + digest;
+    if (id.size() != separator + 1 + nonce ||
+        id.compare(0, prefix, "mtls:") != 0 ||
+        id[separator] != ':' || id.back() != '=')
+      return false;
+    for (std::size_t i = prefix; i < separator; ++i) {
+      const char c = id[i];
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+        return false;
+    }
+    for (std::size_t i = separator + 1; i + 1 < id.size(); ++i) {
+      const char c = id[i];
+      if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '+' || c == '/'))
+        return false;
+    }
+    return true;
+  }
+
   bool ControlManager::take_control(wininspect::ControllerType who, const std::string& id)
   {
-    std::lock_guard<std::mutex> lk(mu_);
+    return take_control_with_origin(who, id, ControllerOrigin::OtherTrusted);
+  }
 
-    // Human always wins
+  bool ControlManager::take_control_mtls(wininspect::ControllerType who,
+                                         const std::string& id)
+  {
+    if ((who != wininspect::ControllerType::Agent &&
+         who != wininspect::ControllerType::Script) ||
+        !valid_mtls_identity_shape(id))
+      return false;
+    return take_control_with_origin(who, id, ControllerOrigin::MutualTls);
+  }
+
+  bool ControlManager::take_control_with_origin(wininspect::ControllerType who,
+                                                const std::string& id,
+                                                ControllerOrigin origin)
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (origin == ControllerOrigin::Unbound ||
+        origin == ControllerOrigin::LocalHuman ||
+        (origin == ControllerOrigin::MutualTls &&
+         who == wininspect::ControllerType::Human))
+      return false;
+    // Epoch exhaustion must deny automated re-admission, but never block
+    // a trusted local human from taking control of the desktop.
+    if (authority_generation_ == 0 && who != wininspect::ControllerType::Human)
+      return false;
+
+    // Only the existing trusted local control API may grant Human authority.
     if (who == wininspect::ControllerType::Human) {
       controller_ = who;
       controller_id_ = id;
+      controller_origin_ = ControllerOrigin::LocalHuman;
       control_since_ = std::chrono::steady_clock::now();
       local_input_detected_ = false;
+      advance_generation(authority_generation_);
       return true;
     }
 
-    // In human-only mode, agents/scripts cannot take control
-    if (operation_mode_ == "human")
+    // Sticky local takeover and human-only mode cannot be bypassed by origin.
+    if (local_input_detected_.load() || operation_mode_ == "human")
+      return false;
+    if (who != wininspect::ControllerType::Agent &&
+        who != wininspect::ControllerType::Script)
+      return false;
+    if (id.empty())
+      return false;
+    // Matching owner ID is insufficient when the transport origin differs.
+    if (controller_ != wininspect::ControllerType::None &&
+        (controller_ != who || controller_id_ != id ||
+         controller_origin_ != origin))
       return false;
 
-    // If human has control, agent/script cannot take it
-    if (controller_ == wininspect::ControllerType::Human)
-      return false;
-
-    // If no current controller, or agent/script wants to take from idle/self
     controller_ = who;
     controller_id_ = id;
+    controller_origin_ = origin;
     control_since_ = std::chrono::steady_clock::now();
     local_input_detected_ = false;
+    advance_generation(authority_generation_);
+    return true;
+  }
+
+  bool ControlManager::revoke_mtls_control_for_policy_change()
+  {
+    // Policy invalidation is not evidence of physical Human input. This
+    // mutex also fences native execute_if_current() actions.
+    std::lock_guard<std::mutex> lk(mu_);
+    if ((controller_ != wininspect::ControllerType::Agent &&
+         controller_ != wininspect::ControllerType::Script) ||
+        controller_origin_ != ControllerOrigin::MutualTls)
+      return false;
+    controller_ = wininspect::ControllerType::None;
+    controller_id_.clear();
+    controller_origin_ = ControllerOrigin::Unbound;
+    advance_generation(authority_generation_);
     return true;
   }
 
   bool ControlManager::release_control(wininspect::ControllerType who, const std::string& id)
   {
+    return release_control_with_origin(who, id, ControllerOrigin::OtherTrusted);
+  }
+
+  bool ControlManager::release_control_mtls(wininspect::ControllerType who,
+                                            const std::string& id)
+  {
+    if (who != wininspect::ControllerType::Agent &&
+        who != wininspect::ControllerType::Script)
+      return false; // Remote policy cannot release Human.
+    return release_control_with_origin(who, id, ControllerOrigin::MutualTls);
+  }
+
+  bool ControlManager::release_control_with_origin(wininspect::ControllerType who,
+                                                    const std::string& id,
+                                                    ControllerOrigin origin)
+  {
     std::lock_guard<std::mutex> lk(mu_);
+    if (who != wininspect::ControllerType::Human &&
+        who != wininspect::ControllerType::Agent &&
+        who != wininspect::ControllerType::Script)
+      return false;
+    if (who != wininspect::ControllerType::Human && id.empty())
+      return false;
+    // Do not mistake an empty manager for permission to mutate another lease.
     if (controller_ == wininspect::ControllerType::None)
       return true;
 
-    // Human can always release themselves or anyone else
     if (who == wininspect::ControllerType::Human) {
+      if (origin != ControllerOrigin::OtherTrusted)
+        return false;
       controller_ = wininspect::ControllerType::None;
       controller_id_.clear();
+      controller_origin_ = ControllerOrigin::Unbound;
+      advance_generation(authority_generation_);
       return true;
     }
 
-    // Agent/script can only release themselves
-    if (who == controller_ && (id.empty() || id == controller_id_)) {
+    // Both the exact minted ID and its typed granting origin must match.
+    if (who == controller_ && id == controller_id_ &&
+        origin == controller_origin_) {
       controller_ = wininspect::ControllerType::None;
       controller_id_.clear();
+      controller_origin_ = ControllerOrigin::Unbound;
+      advance_generation(authority_generation_);
       return true;
     }
-
     return false;
   }
 
@@ -69,6 +185,12 @@ namespace wininspectd {
   {
     std::lock_guard<std::mutex> lk(mu_);
     return controller_;
+  }
+
+  ControllerOrigin ControlManager::current_controller_origin() const
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    return controller_origin_;
   }
 
   wininspect::json::Object ControlManager::get_status() const
@@ -131,8 +253,11 @@ namespace wininspectd {
   void ControlManager::set_operation_mode(const std::string& mode)
   {
     std::lock_guard<std::mutex> lk(mu_);
-    if (mode == "auto" || mode == "hybrid" || mode == "human")
+    if ((mode == "auto" || mode == "hybrid" || mode == "human") &&
+        operation_mode_ != mode) {
       operation_mode_ = mode;
+      advance_generation(authority_generation_);
+    }
   }
 
   std::string ControlManager::get_operation_mode() const
@@ -223,29 +348,58 @@ namespace wininspectd {
   bool ControlManager::can_inject_input() const
   {
     std::lock_guard<std::mutex> lk(mu_);
-    if (operation_mode_ == "human")
+    // A mode is a policy ceiling, never an implicit desktop-control lease.
+    if (operation_mode_ == "human" || local_input_detected_.load())
       return false;
-    if (controller_ == wininspect::ControllerType::Human)
+    return controller_ == wininspect::ControllerType::Agent ||
+           controller_ == wininspect::ControllerType::Script;
+  }
+
+  bool ControlManager::snapshot_input_lease(InputLease& out) const
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (authority_generation_ == 0 || local_input_detected_.load() ||
+        operation_mode_ == "human" || controller_id_.empty() ||
+        (controller_ != wininspect::ControllerType::Agent &&
+         controller_ != wininspect::ControllerType::Script))
       return false;
-    // In auto mode, agents can always inject
-    // In hybrid mode, agents can inject if no local input detected
-    if (operation_mode_ == "auto")
-      return true;
-    if (operation_mode_ == "hybrid")
-      return !local_input_detected_.load();
-    return false;
+    out = InputLease{controller_, controller_id_, authority_generation_, controller_origin_};
+    return true;
+  }
+
+  bool ControlManager::execute_if_current(const InputLease& lease,
+                                          const std::function<void()>& action)
+  {
+    if (!action)
+      return false;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (authority_generation_ == 0 || lease.generation == 0 ||
+        lease.generation != authority_generation_ ||
+        lease.owner_id.empty() || lease.owner_id != controller_id_ ||
+        lease.controller != controller_ ||
+        lease.origin != controller_origin_ ||
+        operation_mode_ == "human" || local_input_detected_.load() ||
+        (controller_ != wininspect::ControllerType::Agent &&
+         controller_ != wininspect::ControllerType::Script))
+      return false;
+    // Serialize the last authority check with the bounded actuator call.
+    // Reentrant ControlManager calls from action would deadlock.
+    action();
+    return true;
   }
 
   void ControlManager::notify_local_input()
   {
-    local_input_detected_ = true;
-    // Local input always seizes control from agent/automation, regardless of mode.
-    // This ensures a user at the keyboard can always take over — even in fleet mode
-    // where automation is the primary controller. Human control is the last resort.
+    // Local takeover waits for a bounded native action already holding mu_.
+    // After this returns, no previous generation can begin new input.
     std::lock_guard<std::mutex> lk(mu_);
-    if (controller_ != wininspect::ControllerType::Human && controller_ != wininspect::ControllerType::None) {
+    local_input_detected_ = true;
+    advance_generation(authority_generation_);
+    if (controller_ != wininspect::ControllerType::Human &&
+        controller_ != wininspect::ControllerType::None) {
       controller_ = wininspect::ControllerType::None;
       controller_id_.clear();
+      controller_origin_ = ControllerOrigin::Unbound;
     }
   }
 

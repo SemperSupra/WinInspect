@@ -8,7 +8,11 @@
 // Or with ImageMagick:
 //   convert assets/brand/png/strix-icon-256.png -define icon:auto-resize=16,32,48,64,128,256 \
 //     assets/brand/ico/strix.ico
+#ifdef WININSPECT_MINGW_RC
+IDI_WININSPECT           ICON           "assets/brand/ico/strix.ico"
+#else
 IDI_WININSPECT           ICON           "..\\assets\\brand\\ico\\strix.ico"
+#endif
 
 // Version information
 VS_VERSION_INFO VERSIONINFO

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-NC-1.0.0
 // Copyright (c) 2026 Mark E. DeYoung
 
+#include <algorithm>
 #include <mutex>
 #include <map>
 #include <set>
@@ -14,8 +15,14 @@
 #include <set>
 #include <memory>
 #include "wininspect/types.hpp"
+#include "wininspect/observer.hpp"
 #include "wininspect/network_config.hpp"
+#include "snapshot_retention.hpp"
+#include "snapshot_pin.hpp"
 #include "control_manager.hpp"
+#include "physical_input_monitor.hpp"
+
+namespace wininspectd { class PhysicalInputMonitor; }
 
 // Thread handle with completion flag for safe lifecycle tracking.
 struct ThreadHandle
@@ -29,6 +36,8 @@ namespace wininspect {
   struct ServerState
   {
     std::mutex snapshots_mu; // protects snaps, pinned_counts, lru_order, snap_counter, sessions
+    // Assigned before accepting requests; immutable for the daemon lifetime.
+    std::string snapshot_epoch;
     std::uint64_t snap_counter = 1;
     std::map<std::string, std::shared_ptr<Snapshot>> snaps;
     std::map<std::string, int> pinned_counts;
@@ -37,6 +46,10 @@ namespace wininspect {
     // Client thread tracking (completed threads cleaned by periodic sweep)
     std::list<ThreadHandle> client_threads;
     std::mutex thread_mu; // protects client_threads
+
+    // Single native WinEvent source shared by all framed RPC client engines.
+    // Strictly read-only: does not grant a desktop lease or target identity.
+    ObserverService observer;
 
     // Event Sequencing
     std::atomic<std::uint64_t> event_counter{1};
@@ -70,6 +83,7 @@ namespace wininspect {
     };
     std::map<std::string, PersistentSession> sessions;
     // Method authorization sets
+    bool pilot_read_only = false; // fixed before listeners start
     std::set<std::string> allow_methods; // empty = all allowed
     std::set<std::string> deny_methods;  // empty = none denied
 
@@ -78,9 +92,6 @@ namespace wininspect {
     // IP access control (CIDR notation)
     std::vector<std::string> allow_cidrs; // empty = all allowed
     std::vector<std::string> deny_cidrs;  // empty = none denied
-
-    // Track evicted snapshot IDs for better error reporting
-    std::set<std::string> evicted_snaps;
 
     // Daemon lifecycle state with explicit phases
     enum class State : uint8_t { Init, Starting, Running, Draining, Stopped, Failed };
@@ -102,69 +113,35 @@ namespace wininspect {
 
     // Shared control state machine (accessible from both TCP and named pipe transports)
     std::unique_ptr<wininspectd::ControlManager> control;
+    // Process-owned, single observer shared by all transport engines.
+    // healthy() covers hook registration and pump heartbeat, not silent
+    // low-level hook removal. Missing/unhealthy => remote input denied.
+    std::shared_ptr<wininspectd::PhysicalInputMonitor> physical_input;
   };
 
   // RAII guard for snapshot pinning. Pins on construction, unpins on destruction.
   // Prevents pinned_counts leaks when exception/break paths skip manual unpin.
   // Move-only — copy would double-unpin.
-  class PinGuard
-  {
-  public:
-    PinGuard() = default;
-    PinGuard(ServerState* st, const std::string& sid) : st_(st), sid_(sid)
-    {
-      if (!sid_.empty() && st_) {
-        std::lock_guard<std::mutex> lk(st_->snapshots_mu);
-        st_->pinned_counts[sid_]++;
-      }
-    }
-    ~PinGuard() { release(); }
-    PinGuard(PinGuard&& other) noexcept : st_(other.st_), sid_(std::move(other.sid_))
-    {
-      other.sid_.clear();
-    }
-    PinGuard& operator=(PinGuard&& other) noexcept
-    {
-      if (this != &other) {
-        release();
-        st_ = other.st_;
-        sid_ = std::move(other.sid_);
-        other.sid_.clear();
-      }
-      return *this;
-    }
-    void reset(ServerState* st, const std::string& sid)
-    {
-      release();
-      st_ = st;
-      sid_ = sid;
-      if (!sid_.empty() && st_) {
-        std::lock_guard<std::mutex> lk(st_->snapshots_mu);
-        st_->pinned_counts[sid_]++;
-      }
-    }
-    void clear() { release(); }
-    const std::string& sid() const { return sid_; }
-
-  private:
-    void release()
-    {
-      if (!sid_.empty() && st_) {
-        std::lock_guard<std::mutex> lk(st_->snapshots_mu);
-        st_->pinned_counts[sid_]--;
-      }
-      sid_.clear();
-    }
-    ServerState* st_ = nullptr;
-    std::string sid_;
-    PinGuard(const PinGuard&) = delete;
-    PinGuard& operator=(const PinGuard&) = delete;
-  };
+  using PinGuard = SnapshotPin<ServerState, Snapshot>;
 
   struct ClientSession
   {
     SessionID id;
     bool authenticated = false;
+    // Non-empty ONLY after a verified key and integrity-protected TCP/TLS
+    // handshake. Deliberately distinct from caller-supplied session_id or id.
+    std::string authority_principal;
+    // Server-assigned after verified mTLS leaf cert fingerprint matches
+    // an explicitly provisioned role allowlist, never caller JSON.
+    std::string authorized_controller_role;
+    // Assigned by the trusted transport handler after mTLS peer verification
+    // and fingerprint-to-role policy check, never deserialized from RPC JSON.
+    wininspectd::ControllerOrigin authority_origin =
+        wininspectd::ControllerOrigin::Unbound;
+    // Per-connection physical-input watermark captured at a successful
+    // controller acquisition. No watermark means input fails closed.
+    std::uint64_t input_observer_epoch = 0;
+    bool input_observer_armed_at_take = false;
     std::string last_snap_id;
     bool subscribed = false;
   };

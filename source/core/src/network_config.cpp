@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <filesystem>
@@ -122,14 +123,35 @@ namespace wininspect {
   std::string default_config_dir()
   {
 #ifdef _WIN32
+    // _dupenv_s may compile under MinGW yet fail at PE link time because it
+    // is an MSVC CRT import. Preserve MSVC's copy-out semantics and use the
+    // Win32 environment API for GNU Windows targets instead.
+    std::string appdata_dir;
+#if defined(_MSC_VER)
     char* appdata = nullptr;
     size_t sz = 0;
     if (_dupenv_s(&appdata, &sz, "APPDATA") == 0 && appdata) {
-      std::string dir = std::string(appdata) + "\\WinInspect";
+      appdata_dir = appdata;
       free(appdata);
-      return dir;
     }
-    return std::string(getenv("USERPROFILE")) + "\\.config\\wininspect";
+#else
+    const DWORD required = GetEnvironmentVariableA("APPDATA", nullptr, 0);
+    if (required > 1 && required <= 32768) {
+      std::string value(required, '\0');
+      const DWORD actual = GetEnvironmentVariableA("APPDATA", value.data(), required);
+      if (actual > 0 && actual < required) {
+        value.resize(actual);
+        appdata_dir = std::move(value);
+      }
+    }
+#endif
+    if (!appdata_dir.empty())
+      return appdata_dir + "\\WinInspect";
+    // Absent environment values must never be passed to std::string(nullptr).
+    const char* profile = std::getenv("USERPROFILE");
+    if (profile && profile[0])
+      return std::string(profile) + "\\.config\\wininspect";
+    return ".\\.config\\wininspect";
 #else
     const char* xdg = getenv("XDG_CONFIG_HOME");
     if (xdg && xdg[0])

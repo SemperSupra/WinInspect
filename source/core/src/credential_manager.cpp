@@ -12,8 +12,25 @@
 #include <cstring>
 #include <filesystem>
 #include <system_error>
+#include <atomic>
+#include <array>
+#include <mutex>
+#include <memory>
+#include <limits>
 #ifdef _WIN32
 #include <direct.h> // _mkdir
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h> // POSIX mkdir(mode_t)
+#endif
+
+#if defined(WININSPECT_HAVE_OPENSSL)
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/err.h>
+#include <openssl/bio.h>
+#include <openssl/crypto.h>
 #endif
 
 #if defined(_WIN32)
@@ -30,6 +47,74 @@
 #endif
 
 namespace wininspect {
+
+#ifdef WININSPECT_TEST_HOOKS
+  // ── Synchronized Test Fault Injection State ────────────────────────────────
+  struct TestFaultState {
+    int rng_fail_after_bytes = 0;
+    int rng_bytes_served = 0;
+    bool store_failure = false;
+    bool use_test_keypair = false;
+    std::pair<std::string, std::string> test_keypair;
+  };
+
+  static std::mutex s_test_fault_mutex;
+  static TestFaultState s_test_fault_state;
+
+  void CredentialManager::set_test_rng_failure(int fail_after_bytes)
+  {
+    std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+    s_test_fault_state.rng_fail_after_bytes = fail_after_bytes;
+    s_test_fault_state.rng_bytes_served = 0;
+  }
+
+  void CredentialManager::reset_test_rng_failure()
+  {
+    std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+    s_test_fault_state.rng_fail_after_bytes = 0;
+    s_test_fault_state.rng_bytes_served = 0;
+  }
+
+  void CredentialManager::set_test_store_failure(bool fail)
+  {
+    std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+    s_test_fault_state.store_failure = fail;
+  }
+
+  void CredentialManager::reset_test_store_failure()
+  {
+    std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+    s_test_fault_state.store_failure = false;
+  }
+
+  void CredentialManager::set_test_keypair(std::pair<std::string, std::string> kp)
+  {
+    std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+    s_test_fault_state.test_keypair = std::move(kp);
+    s_test_fault_state.use_test_keypair = true;
+  }
+
+  void CredentialManager::reset_test_keypair()
+  {
+    std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+    s_test_fault_state.test_keypair = {};
+    s_test_fault_state.use_test_keypair = false;
+  }
+#endif
+
+  void CredentialManager::secure_zero_memory(void* ptr, size_t size)
+  {
+    if (!ptr || size == 0)
+      return;
+#if defined(_WIN32)
+    SecureZeroMemory(ptr, size);
+#else
+    volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
+    while (size--) {
+      *p++ = 0;
+    }
+#endif
+  }
 
   // ── Naming convention prefix ──────────────────────────────────────────────
   static constexpr const wchar_t* PREFIX = L"WinInspect:";
@@ -98,6 +183,13 @@ namespace wininspect {
   bool CredentialManager::store(const std::string& target, const std::string& username,
                                 const std::string& type, const std::vector<uint8_t>& blob)
   {
+#ifdef WININSPECT_TEST_HOOKS
+    {
+      std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+      if (s_test_fault_state.store_failure)
+        return false;
+    }
+#endif
     CredentialEntry entry{target, username, type, blob};
     bool ok = false;
     if (use_credential_manager_) {
@@ -106,6 +198,7 @@ namespace wininspect {
     else {
       ok = store_dpapi(entry);
     }
+    secure_zero_memory(entry.blob.data(), entry.blob.size());
     if (ok)
       refresh_known_targets();
     return ok;
@@ -417,13 +510,16 @@ namespace wininspect {
       LOG_DEBUG("CredentialManager: vault decryption failed (may be empty or corrupt)");
       return {};
     }
-    return decode_entries(decrypted);
+    auto entries = decode_entries(decrypted);
+    secure_zero_memory(decrypted.data(), decrypted.size());
+    return entries;
   }
 
   bool CredentialManager::save_vault(const std::vector<CredentialEntry>& entries) const
   {
     auto plaintext = encode_entries(entries);
     auto encrypted = dpapi_encrypt(plaintext);
+    secure_zero_memory(plaintext.data(), plaintext.size());
     if (encrypted.empty()) {
       LOG_ERROR("CredentialManager: encryption failed");
       return false;
@@ -476,36 +572,128 @@ namespace wininspect {
     return entries;
   }
 
+  // ── Cryptographic Random Byte Provider ─────────────────────────────────────
+
+  bool CredentialManager::get_random_bytes(uint8_t* buf, size_t len)
+  {
+    if (!buf)
+      return false; // Null buffer is a fatal parameter defect; fail closed
+    if (len == 0)
+      return true;
+
+#ifdef WININSPECT_TEST_HOOKS
+    {
+      std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+      if (s_test_fault_state.rng_fail_after_bytes < 0) {
+        // Injected failure before generation
+        return false;
+      }
+      if (s_test_fault_state.rng_fail_after_bytes > 0) {
+        if (s_test_fault_state.rng_bytes_served >= s_test_fault_state.rng_fail_after_bytes) {
+          // Limit reached, inject failure
+          return false;
+        }
+        if (static_cast<size_t>(s_test_fault_state.rng_fail_after_bytes - s_test_fault_state.rng_bytes_served) < len) {
+          // Cannot fulfill requested buffer, inject failure partway
+          return false;
+        }
+        s_test_fault_state.rng_bytes_served += static_cast<int>(len);
+      }
+    }
+#endif
+
+#if defined(_WIN32)
+    // The public byte-provider accepts size_t; BCrypt takes only ULONG.
+    // Reject oversized requests instead of silently truncating a secret.
+    if (len > static_cast<size_t>(std::numeric_limits<ULONG>::max()))
+      return false;
+    if (BCryptGenRandom(nullptr, buf, static_cast<ULONG>(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+      return false;
+    }
+    return true;
+#elif defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      return false;
+    }
+    size_t total = 0;
+    while (total < len) {
+      ssize_t n = read(fd, buf + total, len - total);
+      if (n <= 0) {
+        close(fd);
+        return false;
+      }
+      total += static_cast<size_t>(n);
+    }
+    close(fd);
+    return true;
+#else
+    (void)buf;
+    (void)len;
+    return false; // Fail closed on unsupported platforms
+#endif
+  }
+
   // ── Password Generation ───────────────────────────────────────────────────
 
   std::string CredentialManager::generate_password(size_t length)
   {
+    if (length < MIN_PASSWORD_LENGTH || length > MAX_PASSWORD_LENGTH) {
+      return "";
+    }
+
     const char charset[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
                            "abcdefghijklmnopqrstuvwxyz"
                            "0123456789"
                            "!@#$%^&*()-_=+";
-    const size_t charset_size = sizeof(charset) - 1;
+    constexpr size_t charset_size = sizeof(charset) - 1; // 76
+    // 256 / 76 = 3, 3 * 76 = 228. Values in [0, 227] are unbiased; [228, 255] rejected.
+    constexpr uint8_t max_unbiased = static_cast<uint8_t>((256 / charset_size) * charset_size);
 
     std::string result;
     result.resize(length);
-#if defined(_WIN32)
-    // Use BCryptGenRandom for cryptographic randomness
-    std::vector<uint8_t> random(length * 2);
-    if (BCryptGenRandom(nullptr, random.data(), (ULONG)random.size(),
-                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-      // Fallback to rand() if BCrypt fails
-      for (size_t i = 0; i < length; i++)
-        result[i] = charset[rand() % charset_size];
-      return result;
+
+    // Buffer random bytes in small chunks to minimize syscall overhead while bounding waste
+    constexpr size_t BATCH_SIZE = 16;
+    std::array<uint8_t, BATCH_SIZE> batch;
+    size_t batch_idx = BATCH_SIZE; // force initial draw
+
+    for (size_t i = 0; i < length; ++i) {
+      size_t draws = 0;
+      constexpr size_t MAX_DRAWS_PER_CHAR = 128;
+      bool char_ok = false;
+
+      while (draws < MAX_DRAWS_PER_CHAR) {
+        if (batch_idx >= BATCH_SIZE) {
+          if (!get_random_bytes(batch.data(), BATCH_SIZE)) {
+            // CSPRNG failure: fail closed, wipe all buffers, return empty
+            secure_zero_memory(batch.data(), batch.size());
+            secure_zero_memory(result.data(), result.size());
+            return "";
+          }
+          batch_idx = 0;
+        }
+
+        uint8_t b = batch[batch_idx++];
+        draws++;
+
+        if (b < max_unbiased) {
+          result[i] = charset[b % charset_size];
+          char_ok = true;
+          break;
+        }
+        // Discard byte >= 228 (rejection sampling for unbiased distribution)
+      }
+
+      if (!char_ok) {
+        // Exceeded bounded draws per character (RNG fault)
+        secure_zero_memory(batch.data(), batch.size());
+        secure_zero_memory(result.data(), result.size());
+        return "";
+      }
     }
-    for (size_t i = 0; i < length; i++) {
-      uint16_t idx = (uint16_t)random[i * 2] | ((uint16_t)random[i * 2 + 1] << 8);
-      result[i] = charset[idx % charset_size];
-    }
-#else
-    for (size_t i = 0; i < length; i++)
-      result[i] = charset[rand() % charset_size];
-#endif
+
+    secure_zero_memory(batch.data(), batch.size());
     return result;
   }
 
@@ -513,11 +701,76 @@ namespace wininspect {
 
   std::pair<std::string, std::string> CredentialManager::generate_ed25519_keypair()
   {
-    // Use the existing BCrypt Ed25519 infrastructure from crypto.cpp
-    // Generate a keypair, export public and private keys
-#if defined(_WIN32)
+#ifdef WININSPECT_TEST_HOOKS
+    {
+      std::lock_guard<std::mutex> lock(s_test_fault_mutex);
+      if (s_test_fault_state.use_test_keypair)
+        return s_test_fault_state.test_keypair;
+    }
+#endif
+
+#if defined(WININSPECT_HAVE_OPENSSL)
+    // Every OpenSSL operation can fail independently. Keep the key and BIO
+    // lifetimes bounded and never dereference a failed PEM serialization.
+    std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr), &EVP_PKEY_CTX_free);
+    if (!ctx || EVP_PKEY_keygen_init(ctx.get()) <= 0)
+      return {};
+
+    EVP_PKEY* raw_key = nullptr;
+    if (EVP_PKEY_keygen(ctx.get(), &raw_key) <= 0 || !raw_key) {
+      EVP_PKEY_free(raw_key);
+      return {};
+    }
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pkey(raw_key, &EVP_PKEY_free);
+
+    // Wipe partial as well as successful private PEM output on every exit,
+    // including failures before serialization or string construction completes.
+    struct WipeAndFreePrivateBio {
+      void operator()(BIO* bio) const {
+        if (!bio)
+          return;
+        BUF_MEM* contents = nullptr;
+        if (BIO_get_mem_ptr(bio, &contents) > 0 &&
+            contents && contents->data && contents->length)
+          OPENSSL_cleanse(contents->data, contents->length);
+        BIO_free(bio);
+      }
+    };
+    std::unique_ptr<BIO, WipeAndFreePrivateBio> private_bio(BIO_new(BIO_s_mem()));
+    if (!private_bio ||
+        PEM_write_bio_PrivateKey(private_bio.get(), pkey.get(), nullptr,
+                                 nullptr, 0, nullptr, nullptr) != 1)
+      return {};
+
+    BUF_MEM* private_mem = nullptr;
+    if (BIO_get_mem_ptr(private_bio.get(), &private_mem) <= 0 ||
+        !private_mem || !private_mem->data || private_mem->length == 0)
+      return {};
+
+    std::string private_pem(private_mem->data, private_mem->length);
+    // The BIO owner wipes the source on both successful and failed returns.
+    struct WipePrivateOnExit {
+      std::string& secret;
+      ~WipePrivateOnExit() {
+        CredentialManager::secure_zero_memory(secret.data(), secret.size());
+      }
+    } wipe_private{private_pem};
+
+    std::unique_ptr<BIO, decltype(&BIO_free)> public_bio(
+        BIO_new(BIO_s_mem()), &BIO_free);
+    if (!public_bio || PEM_write_bio_PUBKEY(public_bio.get(), pkey.get()) != 1)
+      return {};
+
+    BUF_MEM* public_mem = nullptr;
+    if (BIO_get_mem_ptr(public_bio.get(), &public_mem) <= 0 ||
+        !public_mem || !public_mem->data || public_mem->length == 0)
+      return {};
+
+    return {private_pem, std::string(public_mem->data, public_mem->length)};
+#elif defined(_WIN32)
     BCRYPT_ALG_HANDLE hAlg = nullptr;
-    if (BCryptOpenAlgorithmProvider(&hAlg, L"ECDSA_ED25519", nullptr, 0) != 0) {
+    if (BCryptOpenAlgorithmProvider(&hAlg, L"ECC_ED25519", nullptr, 0) != 0) {
       return {};
     }
     BCRYPT_KEY_HANDLE hKey = nullptr;
@@ -533,22 +786,38 @@ namespace wininspect {
 
     // Export public key
     ULONG pub_size = 0;
-    BCryptExportKey(hKey, nullptr, BCRYPT_ECCPUBLIC_BLOB, nullptr, 0, &pub_size, 0);
+    if (BCryptExportKey(hKey, nullptr, BCRYPT_ECCPUBLIC_BLOB, nullptr, 0, &pub_size, 0) != 0) {
+      BCryptDestroyKey(hKey);
+      BCryptCloseAlgorithmProvider(hAlg, 0);
+      return {};
+    }
     std::vector<uint8_t> pub_blob(pub_size);
-    BCryptExportKey(hKey, nullptr, BCRYPT_ECCPUBLIC_BLOB, pub_blob.data(), pub_size, &pub_size, 0);
+    if (BCryptExportKey(hKey, nullptr, BCRYPT_ECCPUBLIC_BLOB, pub_blob.data(), pub_size, &pub_size, 0) != 0) {
+      BCryptDestroyKey(hKey);
+      BCryptCloseAlgorithmProvider(hAlg, 0);
+      return {};
+    }
 
     // Export private key
     ULONG priv_size = 0;
-    BCryptExportKey(hKey, nullptr, BCRYPT_ECCPRIVATE_BLOB, nullptr, 0, &priv_size, 0);
+    if (BCryptExportKey(hKey, nullptr, BCRYPT_ECCPRIVATE_BLOB, nullptr, 0, &priv_size, 0) != 0) {
+      BCryptDestroyKey(hKey);
+      BCryptCloseAlgorithmProvider(hAlg, 0);
+      return {};
+    }
     std::vector<uint8_t> priv_blob(priv_size);
-    BCryptExportKey(hKey, nullptr, BCRYPT_ECCPRIVATE_BLOB, priv_blob.data(), priv_size, &priv_size,
-                    0);
+    if (BCryptExportKey(hKey, nullptr, BCRYPT_ECCPRIVATE_BLOB, priv_blob.data(), priv_size, &priv_size, 0) != 0) {
+      BCryptDestroyKey(hKey);
+      BCryptCloseAlgorithmProvider(hAlg, 0);
+      return {};
+    }
 
     BCryptDestroyKey(hKey);
     BCryptCloseAlgorithmProvider(hAlg, 0);
 
     std::string pub_b64 = base64::encode(pub_blob);
     std::string priv_b64 = base64::encode(priv_blob);
+    secure_zero_memory(priv_blob.data(), priv_blob.size());
     return {priv_b64, pub_b64};
 #else
     return {};

@@ -102,8 +102,9 @@ namespace wininspect {
                                                 const std::vector<uint8_t>& sub_image_bmp) override;
     bool input_hook_enable(bool enabled) override;
 
-    std::vector<UIElementInfo> inspect_ui_elements(hwnd_u64 parent) override;
-    bool invoke_ui_element(hwnd_u64 hwnd, const std::string& automation_id) override;
+    UIInspectResult inspect_ui_elements(hwnd_u64 parent) override;
+    UIInvokeResult invoke_ui_element(hwnd_u64 hwnd, const std::string& automation_id,
+                                     const std::string& expected_target_epoch) override;
 
     Capabilities get_capabilities() override;
     InstanceIdentity get_instance_identity() override;
@@ -113,7 +114,11 @@ namespace wininspect {
     std::string download_update(const std::string& url, const std::string& type_hint) override;
 
     // Test helpers
+    // Reproducible snapshot timeline for bounded events.poll wait tests.
+    // All accesses are serialized by mu_; no worker thread is required.
+    void set_snapshot_script(std::vector<Snapshot> snapshots);
     void add_fake_ui_element(hwnd_u64 parent, const UIElementInfo& info);
+    void advance_fake_ui_target(hwnd_u64 parent);
     std::vector<std::string> get_injected_events() const;
     void clear_injected_events();
 
@@ -135,6 +140,8 @@ namespace wininspect {
     std::map<hwnd_u64, FakeWindow> w_;
     hwnd_u64 foreground_ = 0;
     bool empty_windows_ = false;
+    std::vector<Snapshot> snapshot_script_;
+    std::size_t snapshot_index_ = 0;
     bool null_results_ = false;
     // fail_next_ set is accessed with its own mutex to avoid double-lock
     // when checked from methods that already hold mu_
@@ -143,6 +150,7 @@ namespace wininspect {
     std::optional<Capabilities> custom_caps_;
 
     std::map<hwnd_u64, std::vector<UIElementInfo>> ui_elements_;
+    std::map<hwnd_u64, std::uint64_t> ui_target_generation_;
     std::vector<std::string> injected_events_;
   };
 

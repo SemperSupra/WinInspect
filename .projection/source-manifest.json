@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "projectionPolicyVersion": 1,
   "sourceAuthority": "private-development",
-  "projectionPolicySha256": "a1f4f206c3a2c7f2600ce096d41448fb27f3a341d8e75068e8da9b2cff169697",
-  "projectionDigestSha256": "6b3bfb9b133469779c67aa10eb2b4965fcc35f733f1f5ca03dd6e79ef234d404",
-  "fileCount": 128,
+  "projectionPolicySha256": "84a116e6e98c7d49279447e7b033134f3135a12b33a465698bcfefc6f3192f53",
+  "projectionDigestSha256": "93849c0091b0e4c97bf455acfc3493453ae8b8e532af32c8a82abaa72ad5c71f",
+  "fileCount": 175,
   "authoritativeCandidate": true,
   "files": [
     {
@@ -33,8 +33,8 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "3b7cd94b2e825280d176e2982a64e38ed21855318ea81cd52d60f9679f06e86d",
-      "bytes": 7109,
+      "sha256": "adec2d1b2804b81aa7389a4ba70ac8687253c9bb2568a151138de11e66a8e02d",
+      "bytes": 10479,
       "executable": false
     },
     {
@@ -45,20 +45,20 @@
     },
     {
       "path": "LICENSE",
-      "sha256": "47f6894f7fcb7c55c66226d69e64feb613d5f5c49f11716938945997d3a569a9",
-      "bytes": 4600,
+      "sha256": "69134eb3a8bda8e581cb6c88629e560478b342687d78d697551d5bd1ff551360",
+      "bytes": 4478,
       "executable": false
     },
     {
       "path": "PRIVACY.md",
-      "sha256": "9737bae7247c1856e5d9e67167ef4c990ade856e4a19eea281e131d94c8b3391",
-      "bytes": 7107,
+      "sha256": "a33b7da93cb0cf22af5a9f6f65229f5a54ea5d13bee44c25febb965aff4f6261",
+      "bytes": 7825,
       "executable": false
     },
     {
       "path": "README.md",
-      "sha256": "ad7feac54037600299d10bfed2e816a9928fe80dd3311c363f0e16de446fde3c",
-      "bytes": 5188,
+      "sha256": "ce930c51476e8d4829fe5798936448aa65b9e3c647f33d08f3afb65969436cd7",
+      "bytes": 3406,
       "executable": false
     },
     {
@@ -93,38 +93,62 @@
     },
     {
       "path": "assets/brand/svg/magnifier-icon.svg",
-      "sha256": "8d8fe844d466bd85224c2b05a3725aa131795e547b5a2bf56c76e0297ba9b49d",
-      "bytes": 403,
+      "sha256": "05d0ecea3caedbfdbcc841b9d523f0742179575bd1e0dd5f1d058d64f259cd77",
+      "bytes": 396,
       "executable": false
     },
     {
       "path": "assets/brand/svg/strix-icon.svg",
-      "sha256": "342af1cd21db76b6f92071f7542a6e55a8439375899b134a7b06876b87e64219",
-      "bytes": 1815,
+      "sha256": "65571596044ad59cab104da8df2ff23ea0087b67c5820c7b383d3a2e474c276b",
+      "bytes": 1778,
       "executable": false
     },
     {
       "path": "assets/brand/svg/strix-logo.svg",
-      "sha256": "5b18edc55e131c845242a39df7f29776196a0ccac2b8b7037a01e5bb3e7e5a9d",
-      "bytes": 1525,
+      "sha256": "0feecade9b03f51a411c30cbc6ae4f2e0ae2f28ead18b6db59f527c16c0a4a3f",
+      "bytes": 1497,
       "executable": false
     },
     {
       "path": "assets/license/commercial.txt",
-      "sha256": "f9fd981a7a7d172dc608fab12df4590a824f230a0e4d6b8996f9f96a610ca092",
-      "bytes": 2292,
+      "sha256": "ccbcf987836eabf7b518b99bdfc0c95c51eb7a848000b3ee7a8175310af02b95",
+      "bytes": 2243,
       "executable": false
     },
     {
       "path": "assets/license/polyform-nc-1.0.0.txt",
-      "sha256": "1538352b841f06da8bbdb671850748dea610b12aa783c8f9d88abecdf50bcfb3",
-      "bytes": 2225,
+      "sha256": "fbea18816c8c521191e5951b28aec6a5bca7558de154a3a326256b442fa0e08c",
+      "bytes": 2154,
+      "executable": false
+    },
+    {
+      "path": "clients/cli/README.md",
+      "sha256": "86978fa01309e2c09abbddc48c8401b2bc8f41b6598feea45a3a379c08c5291e",
+      "bytes": 2891,
       "executable": false
     },
     {
       "path": "clients/cli/src/cli.cpp",
-      "sha256": "174ad811d381ad91b5e3c44e4a1bd326e089215a66217460b87cdcc85ae8eb4b",
-      "bytes": 76971,
+      "sha256": "9a3c73bd6d2c81fd96881e7df49f091714261bea973011d05082ed279c5f34c3",
+      "bytes": 80257,
+      "executable": false
+    },
+    {
+      "path": "clients/cli/src/lifecycle_receipt.hpp",
+      "sha256": "33199a93bcee9c89af979235c7a6cc0230edbb7a4a053a6394c53c4267abda83",
+      "bytes": 2017,
+      "executable": false
+    },
+    {
+      "path": "clients/cli/src/plain_output.hpp",
+      "sha256": "6d6493bc1a6222e9471ec153dbbf219021a6abd9b82cbace65ce282308b2ec28",
+      "bytes": 1366,
+      "executable": false
+    },
+    {
+      "path": "clients/cli/src/response_outcome.hpp",
+      "sha256": "e87591be8002bb63feb50d8e4319c44370d24e81e814dbac35bfb279257ea887",
+      "bytes": 1418,
       "executable": false
     },
     {
@@ -135,8 +159,8 @@
     },
     {
       "path": "clients/gui/src/gui_main.cpp",
-      "sha256": "5cc38b4365a2de19f325219baa9d0dc71f529a9513d1e863667ed862422d611e",
-      "bytes": 51699,
+      "sha256": "aa91004a6cd2599a8eb6d5e8ddb9983974ed547a637c0f450c06759780cc754b",
+      "bytes": 93407,
       "executable": false
     },
     {
@@ -147,38 +171,92 @@
     },
     {
       "path": "clients/gui/src/theme.cpp",
-      "sha256": "dbcb9b1d38108d8b757daa78e91277d0cd50ff8902d163a901be03d8a51982bd",
-      "bytes": 2015,
+      "sha256": "87e6e50e7fd2ae2269741d3dff73e7d5a26a566e123e9908d9dbd7d252265736",
+      "bytes": 2564,
       "executable": false
     },
     {
       "path": "clients/gui/src/theme.hpp",
-      "sha256": "c05ed0ca368de0ec24d2bd9b163cd218d45fa6869bbfe1d96813212e96b6a67b",
-      "bytes": 4253,
+      "sha256": "25cf12bf00e780e2b727473177ba2d2cdb63108534239090d3bf174d9081051a",
+      "bytes": 4487,
       "executable": false
     },
     {
       "path": "clients/gui/src/transport.hpp",
-      "sha256": "e069a4b62c5f72985269d9d59b1af22f9d5057b9b796fb90b2ab3bf6797ed900",
-      "bytes": 1827,
+      "sha256": "e13a15df28aff4a5452bee90eefc82c9b09adfbf8643514e473bfc7f1da3ffc8",
+      "bytes": 6077,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/bounded_search.hpp",
+      "sha256": "d21ddb2290180878409c8f966ace08f0e5f95c34ffdf8eda8cd2fbf799a2a803",
+      "bytes": 1084,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/diagnostics.hpp",
+      "sha256": "fac09c9487bd45b31516802b55f740777abe8c35f51cd772e090409dbfc5c93b",
+      "bytes": 3313,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/inspection_selection.hpp",
+      "sha256": "9ea0f365e3700d662b75acae0af0c459a2b77e9e4dc9eccf709b04d5e599cd72",
+      "bytes": 2100,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/interaction_policy.hpp",
+      "sha256": "b6260b2a13040363b801dfe594756fc78c9a349f34854a5c5f988307beae4cde",
+      "bytes": 1540,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/localized_text.hpp",
+      "sha256": "86bd48893aabc1907e6f932381be4dedabec795a5d220bc194a50a0c072f5300",
+      "bytes": 30327,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/observation_error.hpp",
+      "sha256": "78f293723da44f9adfbc8ae1fa6e7522b3df41bbc917c8e28ef95457c441790e",
+      "bytes": 3309,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/observer_cursor.hpp",
+      "sha256": "65499892a997937b9c53d261effeb6782c2e6704c923148af2fe42b11451cc94",
+      "bytes": 2381,
+      "executable": false
+    },
+    {
+      "path": "clients/gui/viewmodel/pipe_version.hpp",
+      "sha256": "5323ed6f980da0ebaab868d8512186a2df223e7398f446db234eb782da8d3c29",
+      "bytes": 1579,
       "executable": false
     },
     {
       "path": "clients/gui/viewmodel/viewmodel.cpp",
-      "sha256": "8e3b72f4999759bf3edf935553d6471c8b81c9fa2b63e1d06224fa5d330a20c2",
-      "bytes": 2782,
+      "sha256": "24ac203fe66ec745ed6d04d30b3c4e7c031d98432acee6ce00104bb23c3b8fbf",
+      "bytes": 5341,
       "executable": false
     },
     {
       "path": "clients/gui/viewmodel/viewmodel.hpp",
-      "sha256": "83dbfed3d082af21f02b3b05c1bd509971ccfd98165975f8d442a25759c7f8cc",
-      "bytes": 951,
+      "sha256": "3a98fc561d6a2697328ea349578a0e24967be8cb8545872c42e9c52d643ddfa0",
+      "bytes": 1074,
       "executable": false
     },
     {
       "path": "clients/mcp/.gitignore",
-      "sha256": "853bdb9e4c430bb46f05289d0d2c37d6b99128f78ab80d4fa929c50af733be90",
-      "bytes": 15,
+      "sha256": "4d56952b0fb13bf8f9b6c13a6d4c34a075bac3af447636a1df4335d7576e2f97",
+      "bytes": 14,
+      "executable": false
+    },
+    {
+      "path": "clients/mcp/README.md",
+      "sha256": "1c0072c3f9cf5ef4a74adf990ec16a18b32a54e7c8e1dc8f6214d09cf3ee9e7c",
+      "bytes": 4354,
       "executable": false
     },
     {
@@ -189,26 +267,38 @@
     },
     {
       "path": "clients/mcp/package.json",
-      "sha256": "adea6232a4e5e08db208c70ace0cb0ae3725a31aa0e5bf0c3f847fbdace3633b",
-      "bytes": 671,
+      "sha256": "4c61f2234adf2abca817272e971d0bdcecfdcf875bb565a424d2cdb6018e1dd3",
+      "bytes": 724,
       "executable": false
     },
     {
       "path": "clients/mcp/src/daemon-client.ts",
-      "sha256": "d25c2bd2c1ed1be69e6be0a1e75aedc6cfa9d0276aea2505c6125deb08cacd43",
-      "bytes": 3453,
+      "sha256": "39fc1adc0b3958712caf247e251f892c8c8d44314c62d6bc4438b57a499d2811",
+      "bytes": 8799,
+      "executable": false
+    },
+    {
+      "path": "clients/mcp/src/executor.ts",
+      "sha256": "3aea94d1c091f9c978d1d03e7bed577cbd4f0fc226354d78c71a6d99e41308ef",
+      "bytes": 2022,
       "executable": false
     },
     {
       "path": "clients/mcp/src/index.ts",
-      "sha256": "af9dd00fee059b95a5ec34c4bae6c74e088a0a34b04ed56a8a3e280c0450c6d7",
-      "bytes": 4475,
+      "sha256": "51ff025fe3ccc799e0db13197a43bfe7b1f661968416492b717081c1da22d208",
+      "bytes": 4571,
       "executable": false
     },
     {
       "path": "clients/mcp/src/tools.ts",
-      "sha256": "310f1533d72f8280143bee8c3dd98ab3dbaeca6a6c7c3834f66cfd1397493d92",
-      "bytes": 9137,
+      "sha256": "1b5a26947c09237fa4e1058ab1377044447f3102312a670071b71a5223ca8827",
+      "bytes": 16695,
+      "executable": false
+    },
+    {
+      "path": "clients/mcp/src/wire-json.ts",
+      "sha256": "7bc8dc92ed3a068ccac026b2b5f77439e486289ff10e63744ac8dbf6dbe4fb37",
+      "bytes": 5401,
       "executable": false
     },
     {
@@ -219,56 +309,86 @@
     },
     {
       "path": "clients/mcp/vitest.config.ts",
-      "sha256": "af67939299fba200de3753d37c487c37424cbcc38c386ea0c063e2a0e8cd6115",
-      "bytes": 148,
+      "sha256": "9e3e419416bff80157d7afaba5e20037e55cb1ce3fc259963a8fa81396139967",
+      "bytes": 140,
       "executable": false
     },
     {
       "path": "clients/portable/go.mod",
-      "sha256": "d3d4a98883fbf481c16191d1c50161b41e2e793dc2b9d8633ad78c7dee1a9b37",
-      "bytes": 39,
+      "sha256": "7f300379761790a07df4a84580b07f9de3ad10a57f05989f11caed6cee274183",
+      "bytes": 36,
       "executable": false
     },
     {
       "path": "clients/portable/main.go",
-      "sha256": "07b32846354002cd67ff42b4ef0edc79c674fdd7c10e6d0ec488b280be675c15",
-      "bytes": 7782,
+      "sha256": "f6a8b6218e244b67f6a029fba5a8f5c371bf2119eb933d1fe242896d50d49485",
+      "bytes": 7676,
+      "executable": false
+    },
+    {
+      "path": "clients/portable/transport.go",
+      "sha256": "c8190e393d01784f869f6d9db16434c7259e98c00cd4ca3b610e070c4cef0e47",
+      "bytes": 5616,
       "executable": false
     },
     {
       "path": "clients/sdk-python/README.md",
-      "sha256": "2aa560ac35fa263a4fe710d835dadea9955f4576163a085f6bfed606b89dec70",
-      "bytes": 1803,
+      "sha256": "a8777f025498acca999c2fd560df02748bae5509170415d71d2f9058c4f358ce",
+      "bytes": 5643,
       "executable": false
     },
     {
       "path": "clients/sdk-python/pyproject.toml",
-      "sha256": "23b6b5f05acb4a27c355b66bbd64475a08630d46fa79de5a331d6bd0376c8b4f",
-      "bytes": 1148,
+      "sha256": "576e572db56a79ce12eda97946aa99da4fbda33b32d33bc61b8293dff28b81e7",
+      "bytes": 1186,
       "executable": false
     },
     {
       "path": "clients/sdk-python/setup.py",
-      "sha256": "8faa7fe84273c5aba97499657160314f81ab4c571058daaec869d0052834fa06",
-      "bytes": 1304,
+      "sha256": "a1e4b44bbaf7485a829ad195e0596805987b885579d59ebafae166b72c744298",
+      "bytes": 1268,
       "executable": false
     },
     {
       "path": "clients/sdk-python/wininspect/__init__.py",
-      "sha256": "b22d3d7838bf3f0eafd2b0f7bfaded56d30061fbe9aede3034126aa705f72332",
-      "bytes": 199,
+      "sha256": "91beb7c3ddfc86a4eea4b55a054c4b7ae4b3686c6f875064a5e1648da47a1d9a",
+      "bytes": 194,
       "executable": false
     },
     {
       "path": "clients/sdk-python/wininspect/client.py",
-      "sha256": "49234bd731bcc41b5d68f0e58127d5e6ace9546489ca24cf7d4a3b156b811e6b",
-      "bytes": 12884,
+      "sha256": "d3d6c421761a355de7db85452e1a39d228649d75ff0eb9e32740633c5549424b",
+      "bytes": 23605,
+      "executable": false
+    },
+    {
+      "path": "clients/sdk-python/wininspect/http_deadline.py",
+      "sha256": "0d61db0922139bcbd3d89c27646cca696e1558504bfb56d4d5413538b6a0fa06",
+      "bytes": 6791,
+      "executable": false
+    },
+    {
+      "path": "clients/sdk-python/wininspect/legacy_events.py",
+      "sha256": "0d1779d5833ce39aeb13b3129ab06c14bffc32edf47cfecb0ad75fba34d5a193",
+      "bytes": 11719,
+      "executable": false
+    },
+    {
+      "path": "clients/sdk-python/wininspect/wire_json.py",
+      "sha256": "bb8d0a66da6bb99560fbbe57fc1179c9c93a12f085a44ecbb1af56461fd7d65d",
+      "bytes": 3112,
       "executable": false
     },
     {
       "path": "clients/sdk-typescript/.gitignore",
-      "sha256": "853bdb9e4c430bb46f05289d0d2c37d6b99128f78ab80d4fa929c50af733be90",
-      "bytes": 15,
+      "sha256": "4d56952b0fb13bf8f9b6c13a6d4c34a075bac3af447636a1df4335d7576e2f97",
+      "bytes": 14,
+      "executable": false
+    },
+    {
+      "path": "clients/sdk-typescript/README.md",
+      "sha256": "aa783e61eaeaaf4a8b283c0cd8184def9b80771599cff0f3154b56d1a2a575b4",
+      "bytes": 5552,
       "executable": false
     },
     {
@@ -279,20 +399,26 @@
     },
     {
       "path": "clients/sdk-typescript/package.json",
-      "sha256": "6a79f3d89ba6fee7878b61d6321e8a353345c416d44796c38761011f85e9a460",
-      "bytes": 717,
+      "sha256": "c977ab6389cfa8d7af17f25131f332553538d010523cf66e7dbe2426a0af18ba",
+      "bytes": 731,
       "executable": false
     },
     {
       "path": "clients/sdk-typescript/src/client.ts",
-      "sha256": "de154a4daf47fc009ec65c53c9d79ca23236d7ae665471a1f1c1f63a4d3e2daa",
-      "bytes": 2290,
+      "sha256": "39fc1adc0b3958712caf247e251f892c8c8d44314c62d6bc4438b57a499d2811",
+      "bytes": 8799,
       "executable": false
     },
     {
       "path": "clients/sdk-typescript/src/index.ts",
-      "sha256": "d898d450454c7c5ee1e484e4a05bbe0022a7a2e55ebe9fcff5a1e08e3b7d29ea",
-      "bytes": 7441,
+      "sha256": "6df47d13c4644fd0743345f76cff4cb5eaaa2930a0eb90364a591becaf33c88c",
+      "bytes": 12974,
+      "executable": false
+    },
+    {
+      "path": "clients/sdk-typescript/src/wire-json.ts",
+      "sha256": "7bc8dc92ed3a068ccac026b2b5f77439e486289ff10e63744ac8dbf6dbe4fb37",
+      "bytes": 5401,
       "executable": false
     },
     {
@@ -303,8 +429,8 @@
     },
     {
       "path": "clients/sdk-typescript/vitest.config.ts",
-      "sha256": "af67939299fba200de3753d37c487c37424cbcc38c386ea0c063e2a0e8cd6115",
-      "bytes": 148,
+      "sha256": "9e3e419416bff80157d7afaba5e20037e55cb1ce3fc259963a8fa81396139967",
+      "bytes": 140,
       "executable": false
     },
     {
@@ -315,14 +441,44 @@
     },
     {
       "path": "core/include/wininspect/backend.hpp",
-      "sha256": "b22932cdb422d5bdf85b950fadb252857066685b81dcc75a65ff2474cfe4e663",
-      "bytes": 7683,
+      "sha256": "41db9082b77e3fb1c9b3f48bc4cdde6ffa294faafd52de9c3a1e1af6259faf09",
+      "bytes": 8001,
       "executable": false
     },
     {
       "path": "core/include/wininspect/base64.hpp",
-      "sha256": "be93ff856a06220805fec8d31dd09807edd9fd13ef4b5f5ed738bf5b9f51c088",
-      "bytes": 1511,
+      "sha256": "87ae338f896cb434d2b6b6d0defaf116c4a106884eab13ab73873b144d7ac7f0",
+      "bytes": 3220,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/capture_bmp.hpp",
+      "sha256": "722a042821c79936b13dc22009335e7bdffb0430d0c16c3c40834d688555b8bd",
+      "bytes": 1583,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/capture_child.hpp",
+      "sha256": "e39f433f16782621e0f5ee388c1487bed93b7eb4b65f7e9464f24e319d441bcc",
+      "bytes": 3895,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/capture_layout.hpp",
+      "sha256": "bc1e8f224243be442782ea7bc7f173c3debf79ebe89f7738065a4f971fc20a2f",
+      "bytes": 2727,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/capture_process_win32.hpp",
+      "sha256": "daa1c9ca2f596102229474622ee03052fbb0350803fee445fa4990967a40126c",
+      "bytes": 12520,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/capture_worker.hpp",
+      "sha256": "4d866308ad1b9b86fe4731229bf1f471a92e6eee8fd076da0122c5529e744490",
+      "bytes": 3453,
       "executable": false
     },
     {
@@ -339,20 +495,20 @@
     },
     {
       "path": "core/include/wininspect/compress.hpp",
-      "sha256": "822970de6a4d884ff8e287d20bf9b10c4630cfa8815608fdbf22dfe64b51d2cc",
-      "bytes": 1300,
+      "sha256": "3540a94cecf76122f93621c24633ae6cee903f4a01e4a5ac906227fc19ff1745",
+      "bytes": 2312,
       "executable": false
     },
     {
       "path": "core/include/wininspect/core.hpp",
-      "sha256": "9a95027244985854d5890886c166ec0e3efb27c1eadca3dd50d63b232705f3e7",
-      "bytes": 3911,
+      "sha256": "353380a34a3e6bde33bdf43b8314a6fbafa383ba7f8a69f0b41b1c0eb891842f",
+      "bytes": 5376,
       "executable": false
     },
     {
       "path": "core/include/wininspect/credential_manager.hpp",
-      "sha256": "282c01df79e5f256ff9fd2627a2036f295dc866840af76a6617b361b808ae396",
-      "bytes": 3032,
+      "sha256": "d183fc7c1499ec80b9fcb4d48a63464d82b116c893584fc38dc1a738a384fa7d",
+      "bytes": 3858,
       "executable": false
     },
     {
@@ -363,8 +519,14 @@
     },
     {
       "path": "core/include/wininspect/fake_backend.hpp",
-      "sha256": "31f725e8c4678fb8d8ec41770c0c90e89d953281c62b3d0eaccf35691674fd2d",
-      "bytes": 6440,
+      "sha256": "4ee6cde7326bde130cb423e5d03b9e6233987f1adfa54a41f097721991fcda59",
+      "bytes": 6920,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/io_deadline.hpp",
+      "sha256": "e312698ed6de68843dc6b52767195d9d39144edac005893b7c7c4da2abd2eebb",
+      "bytes": 4606,
       "executable": false
     },
     {
@@ -392,6 +554,36 @@
       "executable": false
     },
     {
+      "path": "core/include/wininspect/observer.hpp",
+      "sha256": "9310329522727bde534fb26586ec7404047c382b12d20eb3d44a8e8467fe0f03",
+      "bytes": 2437,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/pilot_policy.hpp",
+      "sha256": "c2fd6eb18a520ee4c9f61250d3c8bbd22b307a4506e41a60ad39656aa1d283d0",
+      "bytes": 861,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/process_execution.hpp",
+      "sha256": "21bd7eab17966e00b9483d92d7535d2b33608eab89839b1cdb8bb700be1627d6",
+      "bytes": 6250,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/process_execution_receipt.hpp",
+      "sha256": "21258d5a6fb02b8df4929328f9b8668a7e65da742db95b660ecd04ceb47856bc",
+      "bytes": 2799,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/process_execution_win32.hpp",
+      "sha256": "839b2c8f4c76420d68743de9e0a6f20c2dcc4db9230b2b3e5e577b70dee05bed",
+      "bytes": 12047,
+      "executable": false
+    },
+    {
       "path": "core/include/wininspect/tailscale.hpp",
       "sha256": "686e9465205714d55f17cd64e39fe8c6bce7ce2cf7c8c26eeea95e7bca2e05f3",
       "bytes": 668,
@@ -399,20 +591,32 @@
     },
     {
       "path": "core/include/wininspect/tinyjson.hpp",
-      "sha256": "045daecc77b2974d97aeb1d0e0be5a52061eddd427b394f27d7e2eab1cf73d61",
-      "bytes": 10004,
+      "sha256": "464d0d4370587f97215de1a51334c35453c352ff4dbfb66fb32a33f0a90e027b",
+      "bytes": 12623,
       "executable": false
     },
     {
       "path": "core/include/wininspect/tls.hpp",
-      "sha256": "338c4954767dc15d9758a69ffcf8f5ae96ae39779e81294c61847272168d9b99",
-      "bytes": 1843,
+      "sha256": "5f9b79b5315cf84b3e5d84038b9be06f0c884a650b7243b4b7bc66718b1bfc4f",
+      "bytes": 4276,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/tls_io_phase.hpp",
+      "sha256": "2c20f8ba13e68c9bc3ac6dcfddde7e71c13132acb4f6d794f4ba4d9df01a574c",
+      "bytes": 954,
       "executable": false
     },
     {
       "path": "core/include/wininspect/types.hpp",
-      "sha256": "048bd970f58d71274df5ea90b490f90b86603bdfd872074d3828a414da09930a",
-      "bytes": 8461,
+      "sha256": "21c4623b5787444a1ee1e69c1b75fff917e176165dacdb7db2e2a8cffd867e3f",
+      "bytes": 9818,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/uia_target_stamp.hpp",
+      "sha256": "bdc662c29b221a456b32c4d16cb5217111ebfc57cf4ae54ead7767539eba5809",
+      "bytes": 1262,
       "executable": false
     },
     {
@@ -429,14 +633,20 @@
     },
     {
       "path": "core/include/wininspect/websocket.hpp",
-      "sha256": "e39f0406e6fda24e8f621cfbe66b79e6dc85ad0b2eaead16bffebe31d3f036fd",
-      "bytes": 1712,
+      "sha256": "d7b183ad9b2de4115954d4f01d70a7dcaaec2f29ee4222e4cd59ea0142fe8bc4",
+      "bytes": 2363,
       "executable": false
     },
     {
       "path": "core/include/wininspect/win32_backend.hpp",
-      "sha256": "e45e0e1111348aa95f9140efe8d398451c9a42ee3e3c02f9fbd2281ef51debe6",
-      "bytes": 5932,
+      "sha256": "41130bc0fb487277b2f99c39985fb4cb3e6e76e5046dadd06b22702f5ec278ad",
+      "bytes": 6527,
+      "executable": false
+    },
+    {
+      "path": "core/include/wininspect/ws_client_frame.hpp",
+      "sha256": "c5e35493e7e9f12452851f9cb9db04a475fbb318fd01c9c92cac7c967848eaed",
+      "bytes": 2331,
       "executable": false
     },
     {
@@ -453,20 +663,20 @@
     },
     {
       "path": "core/src/compress.cpp",
-      "sha256": "899b702e270faf65472a28f910e7b68c623f73777bff59f05f22a927135a996b",
-      "bytes": 4326,
+      "sha256": "0661cd17933501efa40f96d40e8f38f70cdfeb5dc92b901f7010ca2b51b7fecd",
+      "bytes": 5032,
       "executable": false
     },
     {
       "path": "core/src/core.cpp",
-      "sha256": "4c15aba2f0ca5476bb63c65163825f73f9c940641c401578a963423440a34831",
-      "bytes": 63550,
+      "sha256": "2afea9df8d8ea3c331c7f7f521b2b35203d519a53c50a3b7ce89e84a9a202a2d",
+      "bytes": 76958,
       "executable": false
     },
     {
       "path": "core/src/credential_manager.cpp",
-      "sha256": "a55bcb95124f9a8cf90f08bb3a03ebd39140e2c0248e7003fd6803d1ae5d3abe",
-      "bytes": 19048,
+      "sha256": "c5ae7ea2947ca678f8b751612d8cc0bd7477262729d4d3b2759e93fcb5f3faeb",
+      "bytes": 27791,
       "executable": false
     },
     {
@@ -477,8 +687,8 @@
     },
     {
       "path": "core/src/fake_backend.cpp",
-      "sha256": "ff11c3734f1ecc37f7ab25ce6add556588f71f844f278f38eac6aac72ff1228a",
-      "bytes": 14300,
+      "sha256": "c7a02f6e0b0df50e0d4b35ea03853450053fd761d6a3fedd4eb280d613bee8c6",
+      "bytes": 18003,
       "executable": false
     },
     {
@@ -495,14 +705,20 @@
     },
     {
       "path": "core/src/metrics.cpp",
-      "sha256": "682e0b4d394c006164792fded9b96d05c4ed09f9c01932e051b2c2e1c47c1a3b",
-      "bytes": 6285,
+      "sha256": "88d4bf59cc5b9887ca8f68b2e83be9b4814c5389b39628a1b1f9cc9448ab6dd2",
+      "bytes": 6314,
       "executable": false
     },
     {
       "path": "core/src/network_config.cpp",
-      "sha256": "40b77a46f121ecd645354851e0f80bbfe559e49ca62ff90253818e732f5dbc88",
-      "bytes": 21160,
+      "sha256": "8d10a7866b87343228f96b68509cdcaa429e288861a940f1359e8f77b64d5dd2",
+      "bytes": 22046,
+      "executable": false
+    },
+    {
+      "path": "core/src/observer.cpp",
+      "sha256": "9f19f8ac977839899812303acd1be02886d5c22f2e6613450423fa478267e9c6",
+      "bytes": 8145,
       "executable": false
     },
     {
@@ -513,44 +729,62 @@
     },
     {
       "path": "core/src/tls.cpp",
-      "sha256": "c70d092c3e949c717dfbedcbc88d09805453d60d3ae4e4d1c3e46ed607a3c987",
-      "bytes": 9654,
+      "sha256": "07e1ed077995ad7c71425ddac2705536a0a6b81aa975dc6cb653077529eeb123",
+      "bytes": 29311,
       "executable": false
     },
     {
       "path": "core/src/update.cpp",
-      "sha256": "db74a9a57e4526e41a21699ea0509ed1c9c6ae3c086cb4a741c3242ad5ab30f0",
-      "bytes": 13987,
+      "sha256": "1fbbd7614bc1b1d29075761361750dfe3608ac6240c77bcd528a683eb79339dd",
+      "bytes": 14688,
       "executable": false
     },
     {
       "path": "core/src/websocket.cpp",
-      "sha256": "c76560ae63857d1f147d392e249f77399f78d155ec058442c3558bdf0864e44e",
-      "bytes": 9198,
+      "sha256": "4e2444ea6ecef708dd99582ab40b5dbde9e831eeead5c1583935722a3699c3e1",
+      "bytes": 9622,
       "executable": false
     },
     {
       "path": "core/src/win32_backend.cpp",
-      "sha256": "2f0c02937cc10edabdc9120c8af26dd70a00ccb784b1488ae0cd10ebdc630cec",
-      "bytes": 75634,
+      "sha256": "b0a1d363da139a382d3a218f45ad53640f040315557d036f849a01391f9a673e",
+      "bytes": 81500,
+      "executable": false
+    },
+    {
+      "path": "core/src/win32_utf8.hpp",
+      "sha256": "b487ca7ee2b0c5f570183992da7fe871dd8eab8d26fb397e5cf2336d6a15ecdf",
+      "bytes": 1534,
       "executable": false
     },
     {
       "path": "daemon/include/control_manager.hpp",
-      "sha256": "c93113feca4a4cb8aeb18d83d55bfc39444508c85742abfd00c3a0900809373f",
-      "bytes": 2412,
+      "sha256": "34ce3b8230bf91aba5afd57f1dac71a6bb8e91e00552d7a97e30ac76f96837ae",
+      "bytes": 5249,
+      "executable": false
+    },
+    {
+      "path": "daemon/include/http_response.hpp",
+      "sha256": "fb80e6ad50d55287a7ba38c40f5c40ab30eb42fed86d82fd557460f54819e524",
+      "bytes": 852,
       "executable": false
     },
     {
       "path": "daemon/include/http_server.hpp",
-      "sha256": "298fae9ea6d3ab9c0bf120cdeabfc32436704c2c2c87ce3a3ebbb0a1105aeca5",
-      "bytes": 767,
+      "sha256": "a2ebe2c3da69f1a04defda603d75ebe078744d8d5854db1a28070969387258f3",
+      "bytes": 930,
       "executable": false
     },
     {
       "path": "daemon/include/network_config.hpp",
-      "sha256": "44bdfeb3cdfeb591c8fff4086d4ede374a96094fc83e88c831a23a568e829e3e",
-      "bytes": 1703,
+      "sha256": "a7d4ba9c9420d483cfccee92f7262106df881c493a1308ded4059445a9d45514",
+      "bytes": 2093,
+      "executable": false
+    },
+    {
+      "path": "daemon/include/physical_input_monitor.hpp",
+      "sha256": "bcd336e98f2a6318abe4c8f48763a7148136fd5d89f7579be4c02a5ae5e8c8a5",
+      "bytes": 3213,
       "executable": false
     },
     {
@@ -561,20 +795,32 @@
     },
     {
       "path": "daemon/src/control_manager.cpp",
-      "sha256": "165dad45d889f9c00b7e6531d38b451efafc29a872d49dbcfdfa320cf1c63976",
-      "bytes": 8091,
+      "sha256": "6c310f177bcc396cd4ef799153a48d07896fc654ddb6eb1887385e0523e1f33b",
+      "bytes": 14558,
       "executable": false
     },
     {
       "path": "daemon/src/dashboard.html",
-      "sha256": "f6e58852530ff6473a62507421f86af80ed3f9675a9459b34fc74653fe372e75",
-      "bytes": 6691,
+      "sha256": "ba0a8c08e50c108688026ae47debab87b3105d0e20c3b2e4a0814c2e85388475",
+      "bytes": 21710,
+      "executable": false
+    },
+    {
+      "path": "daemon/src/http_admission.hpp",
+      "sha256": "29470a06deacd4b913e3bb945fa68a60b4c713ff22195ea25f72128db30fea6f",
+      "bytes": 4501,
+      "executable": false
+    },
+    {
+      "path": "daemon/src/http_request_reader.hpp",
+      "sha256": "36faec53498b069a6f8ffd1bae8a615a6dd81931457f2208618491565d6852e3",
+      "bytes": 5069,
       "executable": false
     },
     {
       "path": "daemon/src/http_server.cpp",
-      "sha256": "3422a4b06f611cda9f3de6dd03caa938395415a6c4435751401cd617190f178b",
-      "bytes": 24157,
+      "sha256": "9b797ebb767432aedd52e6e7a0dcb913347eecb933ed2a676e4b5b8576cc7de4",
+      "bytes": 46180,
       "executable": false
     },
     {
@@ -590,6 +836,12 @@
       "executable": false
     },
     {
+      "path": "daemon/src/legacy_snapshot_poll.hpp",
+      "sha256": "38dce65275abcb6956523f1085f0b0d0433b2583b52647d56a346a98de27cdb2",
+      "bytes": 1174,
+      "executable": false
+    },
+    {
       "path": "daemon/src/main.cpp",
       "sha256": "43fec8aecf8f06815da989d72cfa0ae2466c5ecc1d5434e9325de35001e46473",
       "bytes": 268,
@@ -597,20 +849,26 @@
     },
     {
       "path": "daemon/src/network_config.cpp",
-      "sha256": "61b67360e7a464b23e599eff5b79743df2454199a0d0334fea798b3f8eeb3c3e",
-      "bytes": 5770,
+      "sha256": "4f3a6488030881a0fdee3be4c581ae612c49bbe0f3ff5a2caaf02fa003014b43",
+      "bytes": 8997,
+      "executable": false
+    },
+    {
+      "path": "daemon/src/physical_input_monitor.cpp",
+      "sha256": "6bd9716d6ce07354411af44ee3bcaab78beed9a5a53701a7e39050a4a85e5cfe",
+      "bytes": 6306,
       "executable": false
     },
     {
       "path": "daemon/src/pipe.hpp",
-      "sha256": "3674a57415d101ab85f6ff0a7aae27126fd04a608350665ab6634b46308b5ebc",
-      "bytes": 479,
+      "sha256": "45ef56cbee21b73240ccc9c0f0ebe89a82b6aba233708b995f7e6d0bde8a55b0",
+      "bytes": 1133,
       "executable": false
     },
     {
       "path": "daemon/src/pipe_win32.cpp",
-      "sha256": "b941d43b3152ee5f6ab7eaeca2a0c3cdb3437c499064d4acfc8421cb2e6e6492",
-      "bytes": 1421,
+      "sha256": "560550bedc60a0cf2d89b637485f13e0f159f3a5dd0a2f02a6324dfc07093dd3",
+      "bytes": 1630,
       "executable": false
     },
     {
@@ -627,32 +885,50 @@
     },
     {
       "path": "daemon/src/request_handler.hpp",
-      "sha256": "cba75d5f87847d79df882c7be999a024b5770fa3dd5555b85198348cee406e2b",
-      "bytes": 18248,
+      "sha256": "9b25975a5607946d01de081e93f46d419811e8a27863849142558c6880c66d80",
+      "bytes": 24472,
+      "executable": false
+    },
+    {
+      "path": "daemon/src/role_policy_freshness.hpp",
+      "sha256": "ebd3f3346bda752dbf2c0eca6f2f3e9dedcc89a067b0b96d47e7148670d97053",
+      "bytes": 2646,
       "executable": false
     },
     {
       "path": "daemon/src/server.cpp",
-      "sha256": "5acc98aa269d03014e9679bd7135eda87491cb53ea45b5ae6f32b6e3965e5823",
-      "bytes": 30946,
+      "sha256": "76a44cbf7330750f71cb0f593ace94fb905f86961e68f27aeb1faa20fead3f0f",
+      "bytes": 40876,
       "executable": false
     },
     {
       "path": "daemon/src/server_state.hpp",
-      "sha256": "53d78658f697f25c64ebb1c88837cfefa5979c4875484faeb54ccea601336fe2",
-      "bytes": 5311,
+      "sha256": "f0267e368501692b4a4466a61427f592dbaaca26cc9c262756805c4b2b179d74",
+      "bytes": 5637,
+      "executable": false
+    },
+    {
+      "path": "daemon/src/snapshot_pin.hpp",
+      "sha256": "e19a7f277e1737ae47fd3471e8582294b9e924ad9ace7bba6126c4540d23dc00",
+      "bytes": 2646,
+      "executable": false
+    },
+    {
+      "path": "daemon/src/snapshot_retention.hpp",
+      "sha256": "b623e1ffef4c30bfc021c0aee8af0c12b96e11dac72029d0abcab6266122268c",
+      "bytes": 4052,
       "executable": false
     },
     {
       "path": "daemon/src/tcp_server.cpp",
-      "sha256": "9cc78081cf47c084cfd134288b5fa392bd25ece4961168fc707e7fc751008878",
-      "bytes": 21005,
+      "sha256": "88a52432aa702511c6b72984f3bcd64c188f8eca1923747f66319ce15dc4362a",
+      "bytes": 44272,
       "executable": false
     },
     {
       "path": "daemon/src/tcp_server.hpp",
-      "sha256": "0eb643b839b98ffcc7142bf6d8c2bdf16f74d1f37e17ccba0bf323aec0283d2f",
-      "bytes": 1465,
+      "sha256": "98ae733dd7a636d5a6d87c24e22c4391f509ad2120d51a3b9ee64e172f310b4b",
+      "bytes": 1707,
       "executable": false
     },
     {
@@ -668,15 +944,21 @@
       "executable": false
     },
     {
+      "path": "daemon/src/web_workers.hpp",
+      "sha256": "3809c83eb3ef5b31e3e1cb164f411c318b80c30b1d4ab96d4f15b775a74af0b5",
+      "bytes": 1853,
+      "executable": false
+    },
+    {
       "path": "deploy/portableapps/App/AppInfo/appinfo.ini",
-      "sha256": "76aaac40e67846005460614e0a5f80be7bef51b25d553135e2354bf2164ebb31",
-      "bytes": 477,
+      "sha256": "3f0d3b36d443a9c0f85df9dc0cf376969b477d94ffa2590b7539ae86b88389b6",
+      "bytes": 450,
       "executable": false
     },
     {
       "path": "deploy/portableapps/App/AppInfo/launcher.ini",
-      "sha256": "2bc6c0833f62147e90af7e3041b88b3aa5a6509b77557bbe68857f21a30984ed",
-      "bytes": 567,
+      "sha256": "23a80d2797e0a76263c20286ebb04ccc348be444e0413488b633cf65d0bbe8bc",
+      "bytes": 537,
       "executable": false
     },
     {
@@ -687,14 +969,14 @@
     },
     {
       "path": "protocol/schema_v1.json",
-      "sha256": "4caa149ffcf721b27206ea05851125dd7795196c4475b00dd1c4e18eecee5c67",
-      "bytes": 2355,
+      "sha256": "2a3ba355c172ab3b53a63ec3ead4589926920322bfc697b4c573f23baf850af0",
+      "bytes": 7504,
       "executable": false
     },
     {
       "path": "resources/generate_ico.py",
-      "sha256": "ae307e44cebc4ef11a0b9775d00bc7cd71bbcc88c04bf30af9f2fb34b395fde7",
-      "bytes": 1576,
+      "sha256": "68458fab5735e937bad1fb3e0427f97317118463546a8a3cddc3008ab16f0e94",
+      "bytes": 1533,
       "executable": false
     },
     {
@@ -705,32 +987,32 @@
     },
     {
       "path": "resources/wininspect.manifest",
-      "sha256": "cce0ceb647aecba79a2786a637b3e8e4e5d90161d12ba9327f46fa7b2b7b3ee0",
-      "bytes": 1417,
+      "sha256": "cf8ec6699ba5c09c4461319a1396e4d2c77913d885dd04ee0913b37561d6dcc4",
+      "bytes": 1381,
       "executable": false
     },
     {
       "path": "resources/wininspect.rc",
-      "sha256": "b13b721866cb615ed83184240598645e310bf082fe8f4b534ee7376870fc89dc",
-      "bytes": 1776,
+      "sha256": "3f4cb6fdb84c33a625533d82f6ef9c08e628a170a25d099886a1758f87308f2e",
+      "bytes": 1838,
       "executable": false
     },
     {
       "path": "scripts/Test-InstallerLifecycle.ps1",
-      "sha256": "3ef75940e2774c4085623dd6d653ebceca365cf1cb1000b775ab59a49da874ca",
-      "bytes": 7716,
+      "sha256": "0bdc2e3f4b13d7889a7f77a43701d198d2b25fa543eeacdba95ab85f777ab54b",
+      "bytes": 7531,
       "executable": false
     },
     {
       "path": "scripts/build-portableapps.sh",
-      "sha256": "fa4bdd54ae69c1dee87b7fc08a61baee886ec04537d84100cc9f9b08c0ee10c9",
-      "bytes": 4281,
+      "sha256": "1e327ea0d12898b8b1c76a7a25453d9a669adf02e494c35ba91902412c65bf90",
+      "bytes": 4590,
       "executable": false
     },
     {
       "path": "third_party/tinyjson/CMakeLists.txt",
-      "sha256": "75fbe11e0ca5e93616b4b342953907112c51442ab97512fa69427fd163c5faa4",
-      "bytes": 352,
+      "sha256": "020e44f1db1806538119ecdd0ec0e6ff6570f782086035c6a428fc5ee71ad976",
+      "bytes": 343,
       "executable": false
     },
     {
@@ -747,8 +1029,8 @@
     },
     {
       "path": "tools/wininspect.nsi",
-      "sha256": "2d9ad2c48127b158a662c5d0d3b94d1b5efa3484576830dcf54c0d3ef8517f96",
-      "bytes": 22170,
+      "sha256": "3bc4c3e358d658158ab59dc4e4471292a116d3e5d97db0f09494facc98a3faa1",
+      "bytes": 22328,
       "executable": false
     },
     {

@@ -10,9 +10,10 @@ namespace wininspect {
 
   void MetricsCollector::record(const std::string& method, double duration_ms, bool success)
   {
+    std::lock_guard<std::mutex> lk(mu_);
     auto& m = methods_[method]; // map insertion may allocate (rare after warmup)
 
-    // Lock-free counter updates (hot path — no mutex)
+    // Atomic counters under the collector lock; map insertion and recent samples are synchronized.
     m.calls.fetch_add(1, std::memory_order_relaxed);
     if (success)
       m.ok.fetch_add(1, std::memory_order_relaxed);
@@ -30,10 +31,9 @@ namespace wininspect {
         break;
     }
 
-    // P99 deque still needs the mutex (only every MAX_SAMPLES calls)
+    // P99 deque
     auto calls = m.calls.load(std::memory_order_relaxed);
     if (calls <= MAX_SAMPLES || calls % (MAX_SAMPLES / 10) == 0) {
-      std::lock_guard<std::mutex> lk(mu_);
       m.recent.push_back(duration_ms);
       if (m.recent.size() > MAX_SAMPLES)
         m.recent.pop_front();
@@ -154,6 +154,7 @@ namespace wininspect {
 
   uint64_t MetricsCollector::total_requests() const
   {
+    std::lock_guard<std::mutex> lk(mu_);
     uint64_t total = 0;
     for (auto& [_, pm] : methods_)
       total += pm.calls.load(std::memory_order_relaxed);

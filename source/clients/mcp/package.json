@@ -7,8 +7,10 @@
   "bin": {
     "wininspect-mcp": "dist/index.js"
   },
+  "files": ["dist"],
   "scripts": {
     "build": "tsc",
+    "prepack": "npm run build",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "test": "vitest run",

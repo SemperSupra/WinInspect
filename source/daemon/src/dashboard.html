@@ -1,131 +1,173 @@
-<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>WinInspect Dashboard</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WinInspect — Inspection</title>
 <style>
-*{margin:0;padding:0;box-sizing:border-box;font-family:-apple-system,sans-serif}
-body{background:#1a1d23;color:#e0e0e0;padding:20px}
-h1{color:#4fc3f7;margin-bottom:4px;font-size:24px}
-.tagline{color:#888;font-size:13px;margin-bottom:20px}
-h2{color:#4fc3f7;margin:20px 0 10px;font-size:18px}
-.card{background:#1e2128;border-radius:8px;padding:15px;margin-bottom:15px;border:1px solid #2a2d35}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:15px}
-label{display:block;margin:8px 0 4px;color:#888;font-size:12px}
-input,select,button{width:100%;padding:8px;border:1px solid #2a2d35;border-radius:4px;background:#252830;color:#e0e0e0;font-size:14px}
-button{background:#1565c0;color:#fff;font-weight:bold;cursor:pointer;margin-top:8px;border:1px solid #1565c0}
-button:hover{background:#1976d2}
-pre{background:#111318;padding:10px;border-radius:4px;overflow:auto;font-size:12px;max-height:300px;border:1px solid #2a2d35}
-img{max-width:100%;border-radius:4px}
-.row{display:flex;gap:8px}.row input{flex:1}.row button{flex:0;width:auto;padding:8px 16px}
-.strix{display:flex;align-items:center;gap:12px;margin-bottom:16px}
-.strix svg{width:40px;height:40px}
-</style></head><body>
-<div class=strix>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-<rect x="6" y="10" width="56" height="42" rx="4" fill="none" stroke="#4fc3f7" stroke-width="2" opacity="0.4"/>
-<line x1="6" y1="20" x2="62" y2="20" stroke="#4fc3f7" stroke-width="2" opacity="0.4"/>
-<ellipse cx="34" cy="40" rx="10" ry="12" fill="#4fc3f7"/>
-<circle cx="34" cy="30" r="8" fill="#4fc3f7"/>
-<polygon points="28,26 26,20 31,24" fill="#4fc3f7"/>
-<polygon points="40,26 42,20 37,24" fill="#4fc3f7"/>
-<circle cx="31" cy="29" r="2.5" fill="#111"/><circle cx="37" cy="29" r="2.5" fill="#111"/>
-<polygon points="32,32 34,35 36,32" fill="#f9a825"/>
-</svg>
-<div><h1>WinInspect</h1><div class=tagline>window inspection for Windows and Wine</div></div>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
+*{box-sizing:border-box}
+body{overflow-wrap:anywhere;margin:0;padding:clamp(1rem,3vw,2rem);background:Canvas;color:CanvasText}
+main{max-width:72rem;margin:auto}header{margin-bottom:1.25rem}h1,h2{line-height:1.25}
+p,li,dd{overflow-wrap:anywhere}section{min-width:0;border:1px solid GrayText;border-radius:.5rem;padding:1rem;margin-bottom:1rem}
+button,select{font:inherit;padding:.6rem 1rem;min-height:44px;max-width:100%}button,summary{cursor:pointer}
+:focus-visible{outline:3px solid Highlight;outline-offset:3px}
+button[aria-disabled="true"]{cursor:progress}summary{padding:.6rem 0;min-height:44px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto;padding:.5rem;border:1px solid GrayText}
+code{overflow-wrap:anywhere}ul{padding-inline-start:1.5rem}dt{font-weight:600}dd{margin:0 0 .5rem}.controls{display:flex;flex-wrap:wrap;gap:.5rem}
+.grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr))}
+.language{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}.skip{display:inline-block;min-height:44px;padding:.6rem 0}
+[hidden]{display:none!important}@media(forced-colors:active){button,select{border:1px solid ButtonText}}
+</style>
+</head>
+<body><main>
+<header><h1>WinInspect</h1><p data-i18n="intro">Desktop inspection — browser observation only</p>
+<div class="language"><label for="language" data-i18n="language">Language</label><select id="language">
+<option value="en" lang="en">English</option><option value="de" lang="de">Deutsch</option><option value="th" lang="th">ไทย</option>
+</select></div><a class="skip" href="#windowsHeading" data-i18n="skip">Skip to windows</a>
+<noscript>This page needs JavaScript to request observations. No connection has been checked.</noscript></header>
+<div class="grid">
+<section aria-labelledby="statusHeading"><h2 id="statusHeading" data-i18n="connection">Connection</h2>
+<p id="status" role="status" aria-live="polite" aria-atomic="true">Connection not yet checked.</p>
+<p id="connectionHelp" data-i18n="connectionHelp">Checks the daemon serving this page. Results are a point-in-time observation, not a continuous connection or permission to act.</p>
+<div class="controls"><button type="button" id="refresh" aria-describedby="connectionHelp" aria-controls="identity" data-i18n="check">Check connection</button>
+<button type="button" id="cancelConnection" hidden data-i18n="cancelConnection">Cancel connection check</button></div>
+<dl id="connectionSummary"></dl>
+<details><summary data-i18n="connectionDetails">Connection details</summary><pre id="identity" tabindex="0" role="region" aria-label="Connection details" data-i18n-label="connectionDetails" aria-busy="false">No current observation.</pre></details>
+</section>
+<section aria-labelledby="windowsHeading"><h2 id="windowsHeading" tabindex="-1" data-i18n="windows">Windows</h2>
+<p id="windowStatus" role="status" aria-live="polite" aria-atomic="true">Windows not yet checked.</p>
+<p id="windowHelp" data-i18n="windowHelp">This endpoint returns window handles only. Handles can be reused; this list does not verify a target's identity or grant permission to act.</p>
+<div class="controls"><button type="button" id="list" aria-describedby="windowHelp" aria-controls="windowResults" data-i18n="inspect">Inspect windows</button>
+<button type="button" id="cancelWindows" hidden data-i18n="cancelWindows">Cancel window inspection</button></div>
+<div id="windowResults" aria-busy="false"><ul id="windowList" aria-label="Observed window handles" data-i18n-label="handles"></ul>
+<details><summary data-i18n="windowDetails">Window response details</summary><pre id="windows" tabindex="0" role="region" aria-label="Window response details" data-i18n-label="windowDetails">No current observation.</pre></details></div>
+</section>
 </div>
-<div class=grid><div>
-<div class=card><h2>Status</h2>
-<div id=ctrlState style="font-size:20px;font-weight:bold;padding:8px;border-radius:4px;background:#333;text-align:center">○ Connecting...</div>
-<div id=recState style="font-size:14px;margin-top:4px;color:#888">Not recording</div>
-<div id=connStatus style=margin-top:8px;color:#888;font-size:12px">Disconnected</div>
-<div id=ctrlInfo style="margin-top:4px;font-size:12px;color:#666"></div>
-</div>
-<div class=card><h2>Connection</h2><div class=row><input id=url value=http://localhost:8088><button onclick=connect()>Connect</button></div></div>
-<div class=card><h2>Identity</h2><pre id=identity></pre></div></div><div>
-<div class=card><h2>Control</h2>
-<button onclick=takeControl() style="background:#e67e22;color:#fff;margin-bottom:4px">👤 Take Human Control</button>
-<button onclick=releaseControl() style="background:#27ae60;color:#fff">🤖 Release to Agent</button>
-</div>
-<div class=card><h2>Actions</h2>
-<label>Click X,Y</label><div class=row><input id=cx placeholder=X value=500><input id=cy placeholder=Y value=500><button onclick=doClick()>Click</button></div>
-<label>Type text</label><div class=row><input id=txt placeholder=text><button onclick=doType()>Type</button></div>
-<label>Hotkey</label><div class=row><input id=hk placeholder="Ctrl+C"><button onclick=doHotkey()>Send</button></div>
-</div></div></div>
-<div class=card><h2>Screen</h2><button onclick=capture()>Capture</button><img id=ss style=display:none;margin-top:10px></div>
-<div class=card><h2>Windows</h2><button onclick=listWin()>Refresh</button><pre id=wlist></pre></div>
-<script>
-let BASE='http://localhost:8088';
-let ws=null;
-
-async function api(p,m,b){
-  let o={method:m||'GET',headers:{'Content-Type':'application/json'}};
-  if(b)o.body=JSON.stringify(b);
-  let r=await fetch(BASE+p,o);
-  return r.json();
-}
-
-function connectWS(){
-  if(ws)ws.close();
-  let u=BASE.replace(/^http/,'ws')+'/api/v1/events';
-  try{
-    ws=new WebSocket(u);
-    ws.onopen=()=>updateControl('idle','','');
-    ws.onclose=()=>updateControl('disconnected','','');
-  }catch(e){}
-}
-
-function updateControl(state,ctrl,id){
-  let el=document.getElementById('ctrlState');
-  let info=document.getElementById('ctrlInfo');
-  if(state==='disconnected'){el.style.background='#555';el.textContent='⏸ Disconnected';info.textContent='';return}
-  if(ctrl==='human'){el.style.background='#4caf50';el.textContent='👤 Human in control'}
-  else if(ctrl==='agent'||ctrl==='script'){el.style.background='#e53935';el.textContent='🤖 '+ctrl.charAt(0).toUpperCase()+ctrl.slice(1)+' in control'}
-  else{el.style.background='#555';el.textContent='○ Idle (no controller)'}
-  info.textContent=id?'ID: '+id:'';
-}
-
-async function refreshStatus(){
-  try{
-    let s=await api('/api/v1/health');
-    let i=await api('/api/v1/identity');
-    document.getElementById('identity').textContent=JSON.stringify(i.result||i,null,2);
-    document.getElementById('connStatus').textContent='Connected '+(s.result?os||'');
-  }catch(e){
-    document.getElementById('connStatus').textContent='Disconnected';
+<section aria-labelledby="actionsHeading"><h2 id="actionsHeading" data-i18n="actions">Actions</h2>
+<p data-i18n="actionHelp">Browser control is unavailable pending authenticated, verified action support. This page does not take control, send input, or capture the desktop.</p>
+</section>
+</main><script>
+"use strict";
+const el=id=>document.getElementById(id);
+const messages={
+  en:{title:"WinInspect — Inspection",intro:"Desktop inspection — browser observation only",language:"Language",skip:"Skip to windows",connection:"Connection",connectionHelp:"Checks the daemon serving this page. Results are a point-in-time observation, not a continuous connection or permission to act.",check:"Check connection",cancelConnection:"Cancel connection check",connectionDetails:"Connection details",windows:"Windows",windowHelp:"This endpoint returns window handles only. Handles can be reused; this list does not verify a target's identity or grant permission to act.",inspect:"Inspect windows",cancelWindows:"Cancel window inspection",handles:"Observed window handles",windowDetails:"Window response details",actions:"Actions",actionHelp:"Browser control is unavailable pending authenticated, verified action support. This page does not take control, send input, or capture the desktop.",none:"No current observation.",connectionUnchecked:"Connection not yet checked.",windowsUnchecked:"Windows not yet checked.",checkingConnection:"Checking connection…",checkingWindows:"Inspecting windows…",connectionSuccess:"Connection check completed. Observation received at {time}.",windowsSuccess:"Window inspection completed: {count} handles. Observation received at {time}.",empty:"No top-level windows were returned.",cancelled:"Observation cancelled. No current observation; you can try again.",timeout:"Observation timed out. Check the daemon and try again.",denied:"Access denied. Use an authorized connection; this page cannot grant access.",http:"The daemon returned HTTP {code}. Check its status and try again.",rejected:"Observation rejected by the daemon. Check its status before trying again.",invalid:"Invalid observation response. Check daemon compatibility; no result is displayed.",network:"Observation unavailable. Check the connection and daemon, then try again.",windowHandle:"Window handle",daemonName:"Daemon name",hostname:"Host",version:"Version",uuid:"Instance ID",unreported:"Not reported",tooLarge:"Observation exceeds this page's display limit (1 MiB or 2,000 handles). No partial result is shown. Use another inspection client."},
+  de:{title:"WinInspect — Inspektion",intro:"Desktop-Inspektion — im Browser nur Beobachtung",language:"Sprache",skip:"Zu den Fenstern",connection:"Verbindung",connectionHelp:"Prüft den Dienst, der diese Seite bereitstellt. Ergebnisse sind Momentaufnahmen, keine dauerhafte Verbindung oder Berechtigung für Aktionen.",check:"Verbindung prüfen",cancelConnection:"Verbindungsprüfung abbrechen",connectionDetails:"Verbindungsdetails",windows:"Fenster",windowHelp:"Dieser Endpunkt liefert nur Fensterhandles. Handles können wiederverwendet werden; diese Liste bestätigt weder die Identität eines Ziels noch eine Aktionsberechtigung.",inspect:"Fenster untersuchen",cancelWindows:"Fensterprüfung abbrechen",handles:"Beobachtete Fensterhandles",windowDetails:"Details der Fensterantwort",actions:"Aktionen",actionHelp:"Die Browsersteuerung ist bis zur Unterstützung authentifizierter, verifizierter Aktionen nicht verfügbar. Diese Seite übernimmt keine Kontrolle, sendet keine Eingaben und erfasst den Desktop nicht.",none:"Keine aktuelle Beobachtung.",connectionUnchecked:"Verbindung noch nicht geprüft.",windowsUnchecked:"Fenster noch nicht geprüft.",checkingConnection:"Verbindung wird geprüft…",checkingWindows:"Fenster werden untersucht…",connectionSuccess:"Verbindungsprüfung abgeschlossen. Beobachtung empfangen um {time}.",windowsSuccess:"Fensterprüfung abgeschlossen: {count} Handles. Beobachtung empfangen um {time}.",empty:"Keine Fenster der obersten Ebene zurückgegeben.",cancelled:"Beobachtung abgebrochen. Keine aktuelle Beobachtung; Sie können es erneut versuchen.",timeout:"Zeitüberschreitung. Prüfen Sie den Dienst und versuchen Sie es erneut.",denied:"Zugriff verweigert. Verwenden Sie eine autorisierte Verbindung; diese Seite kann keinen Zugriff gewähren.",http:"Der Dienst meldet HTTP {code}. Prüfen Sie seinen Status und versuchen Sie es erneut.",rejected:"Beobachtung vom Dienst abgelehnt. Prüfen Sie seinen Status vor einem erneuten Versuch.",invalid:"Ungültige Beobachtungsantwort. Prüfen Sie die Kompatibilität des Dienstes; es wird kein Ergebnis angezeigt.",network:"Beobachtung nicht verfügbar. Prüfen Sie Verbindung und Dienst und versuchen Sie es erneut.",windowHandle:"Fensterhandle",daemonName:"Dienstname",hostname:"Host",version:"Version",uuid:"Instanz-ID",unreported:"Nicht gemeldet",tooLarge:"Die Beobachtung überschreitet das Anzeigelimit dieser Seite (1 MiB oder 2.000 Handles). Es wird kein Teilergebnis angezeigt. Verwenden Sie einen anderen Inspektionsclient."},
+  th:{title:"WinInspect — ตรวจสอบ",intro:"ตรวจสอบเดสก์ท็อป — เบราว์เซอร์ใช้สังเกตการณ์เท่านั้น",language:"ภาษา",skip:"ไปที่หน้าต่าง",connection:"การเชื่อมต่อ",connectionHelp:"ตรวจสอบบริการที่ให้บริการหน้านี้ ผลลัพธ์เป็นข้อมูล ณ เวลาที่ตรวจสอบ ไม่ใช่การเชื่อมต่อต่อเนื่องหรือสิทธิ์ในการดำเนินการ",check:"ตรวจสอบการเชื่อมต่อ",cancelConnection:"ยกเลิกการตรวจสอบการเชื่อมต่อ",connectionDetails:"รายละเอียดการเชื่อมต่อ",windows:"หน้าต่าง",windowHelp:"ปลายทางนี้ส่งคืนเฉพาะหมายเลขอ้างอิงหน้าต่าง ซึ่งอาจถูกนำกลับมาใช้ใหม่ รายการนี้ไม่ได้ยืนยันตัวตนของเป้าหมายหรือให้สิทธิ์ในการดำเนินการ",inspect:"ตรวจสอบหน้าต่าง",cancelWindows:"ยกเลิกการตรวจสอบหน้าต่าง",handles:"หมายเลขอ้างอิงหน้าต่างที่พบ",windowDetails:"รายละเอียดผลตอบกลับของหน้าต่าง",actions:"การดำเนินการ",actionHelp:"ยังไม่สามารถควบคุมผ่านเบราว์เซอร์ได้จนกว่าจะรองรับการดำเนินการที่ยืนยันตัวตนและตรวจสอบแล้ว หน้านี้ไม่เข้าควบคุม ไม่ส่งข้อมูลป้อนเข้า และไม่บันทึกภาพเดสก์ท็อป",none:"ไม่มีข้อมูลการสังเกตการณ์ปัจจุบัน",connectionUnchecked:"ยังไม่ได้ตรวจสอบการเชื่อมต่อ",windowsUnchecked:"ยังไม่ได้ตรวจสอบหน้าต่าง",checkingConnection:"กำลังตรวจสอบการเชื่อมต่อ…",checkingWindows:"กำลังตรวจสอบหน้าต่าง…",connectionSuccess:"ตรวจสอบการเชื่อมต่อแล้ว ได้รับข้อมูลเมื่อ {time}",windowsSuccess:"ตรวจสอบหน้าต่างแล้ว: พบ {count} หมายเลขอ้างอิง ได้รับข้อมูลเมื่อ {time}",empty:"ไม่พบหน้าต่างระดับบนสุด",cancelled:"ยกเลิกการสังเกตการณ์แล้ว ไม่มีข้อมูลปัจจุบัน คุณสามารถลองใหม่ได้",timeout:"หมดเวลารอข้อมูล ตรวจสอบบริการแล้วลองใหม่",denied:"การเข้าถึงถูกปฏิเสธ โปรดใช้การเชื่อมต่อที่ได้รับอนุญาต หน้านี้ไม่สามารถให้สิทธิ์เข้าถึงได้",http:"บริการส่งคืน HTTP {code} ตรวจสอบสถานะแล้วลองใหม่",rejected:"บริการปฏิเสธการสังเกตการณ์ ตรวจสอบสถานะก่อนลองใหม่",invalid:"ผลตอบกลับไม่ถูกต้อง ตรวจสอบความเข้ากันได้ของบริการ จะไม่แสดงผลลัพธ์",network:"ไม่สามารถรับข้อมูลได้ ตรวจสอบการเชื่อมต่อและบริการแล้วลองใหม่",windowHandle:"หมายเลขอ้างอิงหน้าต่าง",daemonName:"ชื่อบริการ",hostname:"โฮสต์",version:"เวอร์ชัน",uuid:"รหัสอินสแตนซ์",unreported:"ไม่มีข้อมูล",tooLarge:"ข้อมูลเกินขีดจำกัดการแสดงผลของหน้านี้ (1 MiB หรือ 2,000 หมายเลขอ้างอิง) จะไม่แสดงผลลัพธ์บางส่วน โปรดใช้ไคลเอนต์ตรวจสอบอื่น"}
+};
+let language="en";
+const text=(key,args={})=>messages[language][key].replace(/\{(\w+)\}/g,(_,name)=>(args[name] instanceof Date?args[name].toLocaleString(language):String(args[name]??"")));
+const states={connection:{key:"connectionUnchecked"},windows:{key:"windowsUnchecked"}};
+const pending=new Map();
+let windowObservation=null,connectionObservation=null;
+function renderIdentity(){
+  const summary=el("connectionSummary");summary.replaceChildren();
+  if(connectionObservation===null)return;
+  for(const [key,label] of [["name","daemonName"],["hostname","hostname"],["version","version"],["uuid","uuid"]]){
+    const term=document.createElement("dt");term.textContent=text(label);
+    const description=document.createElement("dd"),value=document.createElement("bdi");value.dir="auto";
+    const field=connectionObservation[key];value.textContent=typeof field==="string"&&field?field:text("unreported");
+    description.append(value);summary.append(term,description);
   }
 }
-
-async function connect(){
-  BASE=document.getElementById('url').value.replace(/\/+$/,'');
-  connectWS();
-  await refreshStatus();
+function status(kind,key,args={}){states[kind]={key,args};el(kind==="connection"?"status":"windowStatus").textContent=text(key,args)}
+function renderWindows(){
+  const list=el("windowList");list.replaceChildren();
+  if(windowObservation===null)return;
+  if(windowObservation.length===0){const item=document.createElement("li");item.textContent=text("empty");list.append(item);return}
+  for(const row of windowObservation){const item=document.createElement("li");const label=document.createElement("span");label.textContent=text("windowHandle")+": ";const handle=document.createElement("code");handle.dir="ltr";handle.textContent=row.hwnd;item.append(label,handle);list.append(item)}
 }
-
-async function takeControl(){
+function translate(){
+  language=Object.hasOwn(messages,el("language").value)?el("language").value:"en";
+  document.documentElement.lang=language;document.title=text("title");
+  for(const item of document.querySelectorAll("[data-i18n]"))item.textContent=text(item.dataset.i18n);
+  for(const item of document.querySelectorAll("[data-i18n-label]"))item.setAttribute("aria-label",text(item.dataset.i18nLabel));
+  for(const kind of ["connection","windows"]){const s=states[kind];status(kind,s.key,s.args)}
+  for(const id of ["identity","windows"])if(el(id).dataset.empty!=="false")el(id).textContent=text("none");
+  renderWindows();renderIdentity();
+}
+const fail=(key,args={})=>Object.assign(new Error(key),{uiKey:key,uiArgs:args});
+const object=value=>value!==null&&typeof value==="object"&&!Array.isArray(value);
+// Bound decoded bytes and DOM growth separately. Refuse, never silently truncate.
+const maxResponseBytes=1024*1024,maxWindowHandles=2000;
+async function readObservation(response,signal){
+  if(!response.body||typeof response.body.getReader!=="function")throw fail("invalid");
+  const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
+  let bytes=0,raw="",complete=false;
+  const stop=()=>{void reader.cancel().catch(()=>{})};
+  signal.addEventListener("abort",stop,{once:true});
   try{
-    let r=await api('/api/v1/health','POST',{method:'control.take',params:{controller:'human',id:'dashboard'}});
-    if(r.ok||r.error_code==='E_CONTROL_DENIED')updateControl('idle','human','dashboard');
-  }catch(e){}
-  await refreshStatus();
+    if(signal.aborted)throw fail("invalid");
+    while(true){
+      const part=await reader.read();
+      if(signal.aborted)throw fail("invalid");
+      if(part.done){complete=true;break}
+      bytes+=part.value.byteLength;
+      if(bytes>maxResponseBytes)throw fail("tooLarge");
+      try{raw+=decoder.decode(part.value,{stream:true})}catch(_){throw fail("invalid")}
+    }
+    try{raw+=decoder.decode();return JSON.parse(raw)}catch(_){throw fail("invalid")}
+  }catch(error){if(signal.aborted||error.uiKey)throw error;throw fail("network")}
+  finally{signal.removeEventListener("abort",stop);if(!complete)stop();reader.releaseLock()}
 }
-
-async function releaseControl(){
+async function observe(path,signal){
+  let response;
+  try{response=await fetch(path,{method:"GET",cache:"no-store",redirect:"error",signal})}
+  catch(error){if(signal.aborted)throw error;throw fail("network")}
+  if(response.status===401||response.status===403)throw fail("denied");
+  if(!response.ok)throw fail("http",{code:response.status});
+  const body=await readObservation(response,signal);
+  if(!object(body)||body.id!=="http-1"||typeof body.ok!=="boolean")throw fail("invalid");
+  if(body.ok!==true)throw fail("rejected");
+  if(!Object.hasOwn(body,"result"))throw fail("invalid");
+  return body.result;
+}
+async function task(kind){
+  if(pending.has(kind))return;
+  const connection=kind==="connection";
+  const button=el(connection?"refresh":"list"),cancel=el(connection?"cancelConnection":"cancelWindows");
+  const output=el(connection?"identity":"windows"),region=el(connection?"identity":"windowResults");
+  const job={controller:new AbortController(),cancelled:false};pending.set(kind,job);
+  const timeout=setTimeout(()=>job.controller.abort(),5000);
+  button.setAttribute("aria-disabled","true");cancel.hidden=false;region.setAttribute("aria-busy","true");
+  status(kind,connection?"checkingConnection":"checkingWindows");output.dataset.empty="true";output.textContent=text("none");
+  if(connection){connectionObservation=null;renderIdentity()}else{windowObservation=null;renderWindows()}
   try{
-    await api('/api/v1/health','POST',{method:'control.release',params:{controller:'human'}});
-  }catch(e){}
-  await refreshStatus();
+    let result;
+    if(connection){
+      const health=await observe("/api/v1/health",job.controller.signal);
+      if(!object(health))throw fail("invalid");
+      const identity=await observe("/api/v1/identity",job.controller.signal);
+      if(!object(identity)||typeof identity.uuid!=="string"||!identity.uuid||typeof identity.version!=="string"||!identity.version)throw fail("invalid");
+      result={health,identity};
+    }else{
+      result=await observe("/api/v1/windows",job.controller.signal);
+      if(!Array.isArray(result))throw fail("invalid");
+      if(result.length>maxWindowHandles)throw fail("tooLarge");
+      const seen=new Set();
+      for(const row of result){
+        if(!object(row)||typeof row.hwnd!=="string"||!/^0x[0-9a-fA-F]{1,16}$/.test(row.hwnd))throw fail("invalid");
+        const handle=BigInt(row.hwnd).toString(16);
+        if(handle==="0"||seen.has(handle))throw fail("invalid");
+        seen.add(handle);
+      }
+    }
+    if(job.controller.signal.aborted)throw fail(job.cancelled?"cancelled":"timeout");
+    output.textContent=JSON.stringify(result,null,2);output.dataset.empty="false";
+    if(connection){connectionObservation=result.identity;renderIdentity()}else{windowObservation=result;renderWindows()}
+    status(kind,connection?"connectionSuccess":"windowsSuccess",{count:connection?0:result.length,time:new Date()});
+  }catch(error){status(kind,job.controller.signal.aborted?(job.cancelled?"cancelled":"timeout"):(error.uiKey||"network"),error.uiArgs)}
+  finally{clearTimeout(timeout);job.controller.abort();pending.delete(kind);region.setAttribute("aria-busy","false");button.setAttribute("aria-disabled","false");if(document.activeElement===cancel)button.focus();cancel.hidden=true}
 }
-
-async function capture(){
-  try{
-    let r=await api('/api/v1/capture','POST',{left:0,top:0,right:1920,bottom:1080});
-    let d=r.result?.data_b64;
-    if(d){document.getElementById('ss').src='data:image/bmp;base64,'+d;document.getElementById('ss').style.display='block'}
-  }catch(e){alert(e.message)}
+function cancel(kind){const job=pending.get(kind);if(job){job.cancelled=true;job.controller.abort()}}
+el("refresh").addEventListener("click",()=>task("connection"));
+el("list").addEventListener("click",()=>task("windows"));
+el("cancelConnection").addEventListener("click",()=>cancel("connection"));
+el("cancelWindows").addEventListener("click",()=>cancel("windows"));
+el("language").addEventListener("change",translate);
+if(typeof navigator!=="undefined"){
+  const preferred=(navigator.languages||[navigator.language]).map(value=>String(value).split("-")[0].toLowerCase());
+  el("language").value=preferred.find(value=>Object.hasOwn(messages,value))||"en";
 }
-
-async function doClick(){await api('/api/v1/click','POST',{x:+document.getElementById('cx').value,y:+document.getElementById('cy').value})}
-async function doType(){let t=document.getElementById('txt').value;if(t)await api('/api/v1/type','POST',{text:t})}
-async function doHotkey(){let k=document.getElementById('hk').value;if(k)await api('/api/v1/hotkey','POST',{keys:k})}
-async function listWin(){let r=await api('/api/v1/windows');document.getElementById('wlist').textContent=JSON.stringify(r.result||r,null,2)}
-
-setTimeout(connect,500);
+translate();
 </script></body></html>

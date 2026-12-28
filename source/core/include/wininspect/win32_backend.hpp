@@ -3,13 +3,22 @@
 // Copyright (c) 2026 Mark E. DeYoung
 
 #include "backend.hpp"
+#include "capture_worker.hpp"
+#include <memory>
 
 namespace wininspect {
+
+  class NativeCaptureSupervisor;
 
   class Win32Backend final : public IBackend
   {
   public:
     Win32Backend();
+    ~Win32Backend() override;
+    // Daemon opts into required process containment before serving requests.
+    // Failure does not permit an in-process provider fallback.
+    bool require_capture_process();
+    static std::optional<ScreenCapture> capture_provider(Rect region, bool dxgi, bool wine);
 
     void set_config(const json::Object& config) override;
 
@@ -89,8 +98,9 @@ namespace wininspect {
                                                 const std::vector<uint8_t>& sub_image_bmp) override;
     bool input_hook_enable(bool enabled) override;
 
-    std::vector<UIElementInfo> inspect_ui_elements(hwnd_u64 parent) override;
-    bool invoke_ui_element(hwnd_u64 hwnd, const std::string& automation_id) override;
+    UIInspectResult inspect_ui_elements(hwnd_u64 parent) override;
+    UIInvokeResult invoke_ui_element(hwnd_u64 hwnd, const std::string& automation_id,
+                                     const std::string& expected_target_epoch) override;
 
     Capabilities get_capabilities() override;
     InstanceIdentity get_instance_identity() override;
@@ -110,6 +120,7 @@ namespace wininspect {
     uint32_t win_major_ = 0;
     long last_cursor_x_ = 0;
     long last_cursor_y_ = 0;
+    bool cursor_sample_valid_ = false;
     uint32_t win_minor_ = 0;
     uint32_t win_build_ = 0;
 
@@ -119,15 +130,16 @@ namespace wininspect {
     int service_timeout_sec_ = 30;
     bool dxgi_available_ = false; // DXGI Desktop Duplication support
 
-    // DXGI Desktop Duplication
-    std::optional<ScreenCapture> try_dxgi_capture(Rect region);
+    // Provider calls own only their captured region and local resources.
+    static std::optional<ScreenCapture> try_dxgi_capture(Rect region);
+    static std::optional<ScreenCapture> try_warp_capture(Rect region);
+    static std::optional<ScreenCapture> gdi_capture_impl(Rect region);
 
-    // WARP D3D11 software device capture (Windows only, no Driver Type HARDWARE needed)
-    std::optional<ScreenCapture> try_warp_capture(Rect region);
-
-    // GDI capture with timeout — prevents indefinite hangs on locked/disconnected sessions
-    std::optional<ScreenCapture> gdi_capture_impl(Rect region);
-    std::optional<ScreenCapture> gdi_capture_with_timeout(Rect region, int timeout_ms = 5000);
+    // One worker per daemon-owned backend. Keep ownership until provider
+    // returns; no detached or force-terminated graphics thread.
+    CaptureWorker<std::optional<ScreenCapture>> capture_worker_;
+    bool capture_process_required_ = false;
+    std::unique_ptr<NativeCaptureSupervisor> capture_process_;
   };
 
 } // namespace wininspect
