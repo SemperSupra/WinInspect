@@ -1,0 +1,65 @@
+name: Wine 11 projected CLI round trip
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wine-cli.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52261947592
+          name: wininspect-public-projection-52261947592-1
+          path: build
+      - name: Verify published fixture
+        working-directory: build
+        run: |
+          sed -i 's/\r$//' SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          test "$(find . -name wininspectd.exe | wc -l)" = 1
+          test "$(find . -name wininspect.exe | wc -l)" = 1
+          mkdir ../stage
+          cp "$(find . -name wininspectd.exe)" "$(find . -name wininspect.exe)" ../stage/
+          echo '5de12c36370d04c7fa763b7b91ed1e77ce1edd124e342959a49cbedc8596c7b7  ../stage/wininspectd.exe' | sha256sum -c -
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/WineBot
+          ref: 0cf871999c35361779c200d811357ae7740a57bc
+          path: runtime
+          persist-credentials: false
+      - name: Build pinned public Wine 11 environment
+        working-directory: runtime
+        run: bash scripts/ci/build-wine11-base.sh
+      - name: Verify read-only health via the Windows CLI
+        run: |
+          set -euo pipefail
+          timeout 240 docker run --rm -i --network none --cap-drop ALL --user winebot \
+            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec 'xvfb-run -a bash -se' <<'SH'
+          scratch=$(mktemp -d)
+          cd "$scratch"
+          export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=err+module WINEDLLOVERRIDES="mscoree,mshtml="
+          wine --version | grep -E '^wine-(1[1-9]|[2-9][0-9])\.'
+          trap 'wineserver -k || true' EXIT
+          wineboot -u
+          wine /fixture/wininspectd.exe --no-config --headless --read-only --no-clipboard --no-discovery --no-mdns --bind 127.0.0.1 --ipv4 --port 0 --pipe-name wi-fixture >daemon.log 2>&1 &
+          daemon=$!
+          for attempt in {1..20}; do
+            kill -0 "$daemon" || { echo "daemon stopped"; exit 1; }
+            if timeout 8 wine /fixture/wininspect.exe health --pipe wi-fixture --json >reply.json; then
+              python3 -c 'import json; r=json.load(open("reply.json")); assert r.get("id")=="cli-1" and r.get("ok") is True and isinstance(r.get("result"),dict)'
+              echo "PASS Wine Windows CLI and correlated named pipe health"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+          SH
