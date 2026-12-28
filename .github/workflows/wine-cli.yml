@@ -43,10 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           cat >stage/check.sh <<'SH'
-          scratch=$(mktemp -d)
-          cd "$scratch"
-          export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=err+module WINEDLLOVERRIDES="mscoree,mshtml="
-          wine --version | grep -E '^wine-(1[1-9]|[2-9][0-9])\.'
+          echo "Display ready"
           trap 'timeout -k 2 6 wineserver -k || true' EXIT
           echo "Starting prefix"
           wine /fixture/wininspectd.exe --no-config --headless --read-only --no-clipboard --no-discovery --no-mdns --bind 127.0.0.1 --ipv4 --port 0 --pipe-name wi-fixture >daemon.log 2>&1 &
@@ -66,5 +63,13 @@ jobs:
           done
           exit 1
           SH
-          timeout -k 5 150 docker run --rm --network none --cap-drop ALL --user winebot \
-            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec 'xvfb-run -a bash -e /fixture/check.sh'
+          timeout -k 5 150 docker run --init --rm --network none --cap-drop ALL --user winebot \
+            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec '
+              echo "Container ready"
+              scratch=$(mktemp -d)
+              cd "$scratch"
+              export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=err+module WINEDLLOVERRIDES="mscoree,mshtml="
+              wine --version | grep -E "^wine-(1[1-9]|[2-9][0-9])\\."
+              xvfb-run -a bash -e /fixture/check.sh
+              echo "Display closed"
+            '
