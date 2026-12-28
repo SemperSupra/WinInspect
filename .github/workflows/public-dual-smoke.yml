@@ -70,7 +70,9 @@ jobs:
           set -euo pipefail
           timeout 240 docker run --rm --network none --cap-drop ALL --user winebot \
             -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec '
-              export WINEPREFIX=/tmp/wi-smoke WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+              scratch=$(mktemp -d)
+              cd "$scratch"
+              export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=err+module WINEDLLOVERRIDES="mscoree,mshtml="
               wine --version >&2
               xvfb-run -a wine /fixture/wininspectd.exe --no-config --dump-config --bind 127.0.0.1 --ipv4 --no-discovery --no-mdns
             ' > "$RUNNER_TEMP/config.out"
