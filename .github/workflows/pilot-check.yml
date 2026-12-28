@@ -1,0 +1,64 @@
+name: Disposable pilot policy check
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pilot-check.yml'
+      - 'scripts/pilot-check.py'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52262152825
+          name: public-smoke-pe
+          path: stage
+      - name: Verify tested Windows daemon
+        shell: bash
+        run: |
+          echo '4419839b92405e1772324ef03a0ed8cbc41055b64183532586072b6392b7ef45  stage/wininspectd.exe' | sha256sum -c -
+          cp scripts/pilot-check.py stage/
+      - run: python stage/pilot-check.py stage/wininspectd.exe
+  wine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52262152825
+          name: public-smoke-pe
+          path: stage
+      - name: Verify tested Windows daemon
+        shell: bash
+        run: |
+          echo '4419839b92405e1772324ef03a0ed8cbc41055b64183532586072b6392b7ef45  stage/wininspectd.exe' | sha256sum -c -
+          cp scripts/pilot-check.py stage/
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/WineBot
+          ref: 0cf871999c35361779c200d811357ae7740a57bc
+          path: runtime
+          persist-credentials: false
+      - name: Build pinned public Wine 11 environment
+        working-directory: runtime
+        run: bash scripts/ci/build-wine11-base.sh
+      - name: TLS health on Wine
+        run: |
+          timeout 240 docker run --rm --network none --cap-drop ALL --user winebot \
+            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec '
+              scratch=$(mktemp -d)
+              export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+              xvfb-run -a python3 /fixture/pilot-check.py /fixture/wininspectd.exe
+            '
