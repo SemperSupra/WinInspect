@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: PolyForm-NC-1.0.0
 // Copyright (c) 2026 Mark E. DeYoung
 
-#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <map>
 #include <stdexcept>
@@ -54,7 +56,7 @@ namespace wininspect::json {
     Value parse()
     {
       skip_ws();
-      Value v = parse_value();
+      Value v = parse_value(0);
       skip_ws();
       if (i_ != s_.size())
         throw ParseError("trailing characters");
@@ -67,7 +69,8 @@ namespace wininspect::json {
 
     void skip_ws()
     {
-      while (i_ < s_.size() && std::isspace((unsigned char)s_[i_]))
+      while (i_ < s_.size() &&
+             (s_[i_] == ' ' || s_[i_] == '\t' || s_[i_] == '\r' || s_[i_] == '\n'))
         i_++;
     }
 
@@ -85,13 +88,17 @@ namespace wininspect::json {
       return s_[i_++];
     }
 
-    Value parse_value()
+    static constexpr unsigned max_depth = 256;
+    static bool digit(char c) { return c >= '0' && c <= '9'; }
+
+    Value parse_value(unsigned depth)
     {
       char c = peek();
-      if (c == '{')
-        return parse_object();
-      if (c == '[')
-        return parse_array();
+      if (c == '{' || c == '[') {
+        if (depth >= max_depth)
+          throw ParseError("JSON nesting exceeds limit");
+        return c == '{' ? parse_object(depth + 1) : parse_array(depth + 1);
+      }
       if (c == '"')
         return parse_string();
       if (c == 't')
@@ -100,12 +107,12 @@ namespace wininspect::json {
         return parse_false();
       if (c == 'n')
         return parse_null();
-      if (c == '-' || std::isdigit((unsigned char)c))
+      if (c == '-' || digit(c))
         return parse_number();
       throw ParseError("invalid value");
     }
 
-    Value parse_object()
+    Value parse_object(unsigned depth)
     {
       Object obj;
       get(); // {
@@ -123,7 +130,9 @@ namespace wininspect::json {
         if (get() != ':')
           throw ParseError("expected ':'");
         skip_ws();
-        obj.emplace(std::move(key), parse_value());
+        if (obj.count(key))
+          throw ParseError("duplicate object member");
+        obj.emplace(std::move(key), parse_value(depth));
         skip_ws();
         char c = get();
         if (c == '}')
@@ -135,7 +144,7 @@ namespace wininspect::json {
       return obj;
     }
 
-    Value parse_array()
+    Value parse_array(unsigned depth)
     {
       Array arr;
       get(); // [
@@ -146,7 +155,7 @@ namespace wininspect::json {
       }
       while (true) {
         skip_ws();
-        arr.push_back(parse_value());
+        arr.push_back(parse_value(depth));
         skip_ws();
         char c = get();
         if (c == ']')
@@ -167,6 +176,59 @@ namespace wininspect::json {
       if (c >= 'A' && c <= 'F')
         return 10 + (c - 'A');
       return -1;
+    }
+
+    std::uint32_t read_hex4()
+    {
+      std::uint32_t value = 0;
+      for (unsigned i = 0; i < 4; ++i) {
+        const int h = hexval(get());
+        if (h < 0) throw ParseError("bad unicode escape");
+        value = (value << 4) | static_cast<unsigned>(h);
+      }
+      return value;
+    }
+
+    static void append_utf8(std::string& out, std::uint32_t code)
+    {
+      if (code < 0x80) {
+        out.push_back(static_cast<char>(code));
+      } else if (code < 0x800) {
+        out.push_back(static_cast<char>(0xc0 | (code >> 6)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+      } else if (code < 0x10000) {
+        out.push_back(static_cast<char>(0xe0 | (code >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+      } else {
+        out.push_back(static_cast<char>(0xf0 | (code >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3f)));
+        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+        out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+      }
+    }
+
+    void read_raw_utf8(std::string& out, unsigned char first)
+    {
+      unsigned remaining;
+      std::uint32_t code, minimum;
+      if (first >= 0xc2 && first <= 0xdf) {
+        remaining = 1; code = first & 0x1f; minimum = 0x80;
+      } else if (first >= 0xe0 && first <= 0xef) {
+        remaining = 2; code = first & 0x0f; minimum = 0x800;
+      } else if (first >= 0xf0 && first <= 0xf4) {
+        remaining = 3; code = first & 0x07; minimum = 0x10000;
+      } else {
+        throw ParseError("invalid UTF-8 lead byte");
+      }
+      while (remaining--) {
+        const auto next = static_cast<unsigned char>(get());
+        if ((next & 0xc0) != 0x80) throw ParseError("invalid UTF-8 continuation");
+        code = (code << 6) | (next & 0x3f);
+      }
+      if (code < minimum || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+        throw ParseError("invalid UTF-8 scalar");
+      append_utf8(out, code);
     }
 
     Value parse_string()
@@ -206,22 +268,18 @@ namespace wininspect::json {
             out.push_back('\t');
             break;
           case 'u': {
-            int h1 = hexval(get()), h2 = hexval(get()), h3 = hexval(get()), h4 = hexval(get());
-            if (h1 < 0 || h2 < 0 || h3 < 0 || h4 < 0)
-              throw ParseError("bad unicode escape");
-            uint16_t code = (uint16_t)((h1 << 12) | (h2 << 8) | (h3 << 4) | h4);
-            // Minimal UTF-8 encoding for BMP
-            if (code < 0x80)
-              out.push_back((char)code);
-            else if (code < 0x800) {
-              out.push_back((char)(0xC0 | (code >> 6)));
-              out.push_back((char)(0x80 | (code & 0x3F)));
+            std::uint32_t code = read_hex4();
+            if (code >= 0xd800 && code <= 0xdbff) {
+              if (get() != '\\' || get() != 'u')
+                throw ParseError("missing low surrogate");
+              const auto low = read_hex4();
+              if (low < 0xdc00 || low > 0xdfff)
+                throw ParseError("invalid low surrogate");
+              code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+            } else if (code >= 0xdc00 && code <= 0xdfff) {
+              throw ParseError("unpaired low surrogate");
             }
-            else {
-              out.push_back((char)(0xE0 | (code >> 12)));
-              out.push_back((char)(0x80 | ((code >> 6) & 0x3F)));
-              out.push_back((char)(0x80 | (code & 0x3F)));
-            }
+            append_utf8(out, code);
             break;
           }
           default:
@@ -229,7 +287,10 @@ namespace wininspect::json {
           }
         }
         else {
-          out.push_back(c);
+          const auto byte = static_cast<unsigned char>(c);
+          if (byte < 0x20) throw ParseError("unescaped control in string");
+          if (byte < 0x80) out.push_back(c);
+          else read_raw_utf8(out, byte);
         }
       }
       return out;
@@ -267,28 +328,33 @@ namespace wininspect::json {
       if (peek() == '0')
         get();
       else {
-        if (!std::isdigit((unsigned char)peek()))
+        if (!digit(peek()))
           throw ParseError("bad number");
-        while (std::isdigit((unsigned char)peek()))
+        while (digit(peek()))
           get();
       }
       if (peek() == '.') {
         get();
-        if (!std::isdigit((unsigned char)peek()))
+        if (!digit(peek()))
           throw ParseError("bad number");
-        while (std::isdigit((unsigned char)peek()))
+        while (digit(peek()))
           get();
       }
       if (peek() == 'e' || peek() == 'E') {
         get();
         if (peek() == '+' || peek() == '-')
           get();
-        if (!std::isdigit((unsigned char)peek()))
+        if (!digit(peek()))
           throw ParseError("bad number");
-        while (std::isdigit((unsigned char)peek()))
+        while (digit(peek()))
           get();
       }
-      double v = std::stod(std::string(s_.substr(start, i_ - start)));
+      double v = 0;
+      const auto* begin = s_.data() + start;
+      const auto* end = s_.data() + i_;
+      const auto converted = std::from_chars(begin, end, v, std::chars_format::general);
+      if (converted.ec != std::errc{} || converted.ptr != end || !std::isfinite(v))
+        throw ParseError("number out of range or invalid");
       return v;
     }
   };

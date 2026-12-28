@@ -25,9 +25,20 @@ static constexpr size_t COMPRESS_OVERHEAD = 512;
 
 namespace wininspect {
 
+  std::string_view compression_encoding() noexcept
+  {
+    // Wine exposes Cabinet entry points that can abort when invoked.
+    // Select the uncompressed wire path without probing those stubs.
+    static const bool available = [] {
+      const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+      return ntdll && !GetProcAddress(ntdll, "wine_get_version");
+    }();
+    return available ? std::string_view{"mszip"} : std::string_view{};
+  }
+
   std::vector<uint8_t> compress(const std::vector<uint8_t>& data)
   {
-    if (data.empty())
+    if (data.empty() || !compression_available())
       return {};
 
     COMPRESSOR_HANDLE compressor = nullptr;
@@ -60,7 +71,7 @@ namespace wininspect {
 
   std::vector<uint8_t> decompress(const std::vector<uint8_t>& data, size_t uncompressed_size)
   {
-    if (data.empty() || uncompressed_size == 0)
+    if (data.empty() || uncompressed_size == 0 || !compression_available())
       return {};
 
     DECOMPRESSOR_HANDLE decompressor = nullptr;
@@ -88,6 +99,8 @@ namespace wininspect {
 #include <zlib.h>
 
 namespace wininspect {
+
+  std::string_view compression_encoding() noexcept { return "deflate"; }
 
   std::vector<uint8_t> compress(const std::vector<uint8_t>& data)
   {
@@ -123,6 +136,8 @@ namespace wininspect {
 // Windows but neither compressapi.h nor zlib.h — empty stubs
 #pragma message("compress.cpp: no compression library available, using stubs")
 namespace wininspect {
+  std::string_view compression_encoding() noexcept { return {}; }
+
   std::vector<uint8_t> compress(const std::vector<uint8_t>&)
   {
     return {};
@@ -137,6 +152,8 @@ namespace wininspect {
 #else
 // Non-Windows (Linux/Wine without MinGW) — empty stubs
 namespace wininspect {
+  std::string_view compression_encoding() noexcept { return {}; }
+
   std::vector<uint8_t> compress(const std::vector<uint8_t>&)
   {
     return {};

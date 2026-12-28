@@ -115,11 +115,23 @@ clipboard content, or other information from RPC requests.
 
 Access the audit log: `wininspect control audit-log` (requires TCP connection).
 
-### Logger Buffer (In-Memory)
+### Diagnostic messages in memory and on disk
 
-The daemon keeps the last 100 log messages in memory. This buffer is lost
-when the daemon shuts down. The `--log-level` flag controls verbosity.
-With `--admin-logs`, the buffer can be queried via `daemon.logs`.
+The daemon keeps up to 100 recent messages in memory, including messages below
+the file logging threshold. Shutdown clears this buffer. With `--admin-logs`
+enabled, authorized clients can query it through `daemon.logs`.
+
+Without an explicit file, startup attempts to append to
+`logs/wininspect-YYYY-MM-DD.log` under the configuration directory.
+Supplying `--log-file PATH` selects that path instead. If opening it fails,
+the logger reports the error on standard error and skips the default file.
+Existing log files can remain after shutdown.
+
+The logger writes messages at or above the configured level to standard error
+and to the open log file. It attempts rotation at 10 MiB and uses a `.1`
+backup. This size threshold does not limit total retention across dated files.
+On Windows eligible messages also go to debugger output. The logger attempts
+to send eligible warnings and errors to the Windows Event Log.
 
 ---
 

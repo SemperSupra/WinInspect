@@ -9,11 +9,17 @@
 #pragma comment(lib, "ws2_32.lib")
 #include <string>
 #include <cstring>
+#include <charconv>
+#include <stdexcept>
 
 namespace wininspectd {
 
   bool is_loopback_bind_address(const std::string& address)
   {
+    // These WinSock predicates use NUL-terminated parsers. Never silently
+    // classify only the prefix of an untrusted configuration string.
+    if (address.empty() || address.find('\0') != std::string::npos)
+      return false;
     if (_stricmp(address.c_str(), "localhost") == 0)
       return true;
 
@@ -39,7 +45,58 @@ namespace wininspectd {
   bool is_unauthenticated_tcp_bind_allowed(const std::string& address,
                                            bool allow_nonloopback)
   {
+    // Explicitly opting into non-loopback does not waive input integrity.
+    // Do not bypass the C-string guard through short-circuit evaluation.
+    if (address.empty() || address.find('\0') != std::string::npos)
+      return false;
     return allow_nonloopback || is_loopback_bind_address(address);
+  }
+
+  std::optional<std::string> select_mtls_ipv4_bind(const wininspect::NetworkConfig& cfg)
+  {
+    if (cfg.bind.empty())
+      return std::nullopt;
+    std::optional<std::string> selected;
+    for (const auto& entry : cfg.bind) {
+      // Config files can provide arbitrary integer address-family values.
+      // Only UNSPEC, AF_INET and AF_INET6 are within this listener contract:
+      // fail closed rather than interpreting any other number as IPv4.
+      if (entry.family != wininspect::ADDR_FAMILY_UNSPEC &&
+          entry.family != wininspect::ADDR_FAMILY_IPV4 &&
+          entry.family != wininspect::ADDR_FAMILY_IPV6)
+        return std::nullopt;
+      // InetPtonA consumes a NUL-terminated string. Never accept a
+      // configuration containing suffix bytes that the address parser
+      // silently ignores, regardless of the declared address family.
+      if (entry.address.find('\0') != std::string::npos)
+        return std::nullopt;
+      if (entry.family == wininspect::ADDR_FAMILY_IPV6) {
+        // This AF_INET listener intentionally ignores *valid* IPv6 binds.
+        // A malformed or mislabeled entry invalidates the entire config:
+        // silently skipping it could widen the actual listener to IPv4.
+        IN6_ADDR explicitly_ipv6{};
+        if (InetPtonA(AF_INET6, entry.address.c_str(), &explicitly_ipv6) != 1)
+          return std::nullopt;
+        continue;
+      }
+      std::string address = entry.address;
+      if (_stricmp(address.c_str(), "localhost") == 0)
+        address = "127.0.0.1";
+      IN_ADDR parsed{};
+      if (InetPtonA(AF_INET, address.c_str(), &parsed) != 1) {
+        IN6_ADDR ipv6{};
+        // An IPv6 bind belongs to the pending separate dual-stack listener.
+        // Unknown names or family mismatches must never be silently ignored.
+        if (entry.family == wininspect::ADDR_FAMILY_UNSPEC &&
+            InetPtonA(AF_INET6, entry.address.c_str(), &ipv6) == 1)
+          continue;
+        return std::nullopt;
+      }
+      if (selected && *selected != address)
+        return std::nullopt; // Ambiguous multiple IPv4 interfaces.
+      selected = address;
+    }
+    return selected;
   }
 
   wininspect::NetworkConfig apply_cli_overrides(const wininspect::NetworkConfig& base, int argc,
@@ -75,6 +132,18 @@ namespace wininspectd {
       }
       if (arg == "--port" && i + 1 < argc) {
         cfg.port = std::stoi(argv[++i]);
+        continue;
+      }
+      if (arg == "--tls-port") {
+        if (i + 1 >= argc)
+          throw std::invalid_argument("--tls-port requires a port in 1..65535");
+        const std::string_view value = argv[++i];
+        int port = 0;
+        const auto end = value.data() + value.size();
+        const auto result = std::from_chars(value.data(), end, port);
+        if (result.ec != std::errc{} || result.ptr != end || port < 1 || port > 65535)
+          throw std::invalid_argument("--tls-port requires a port in 1..65535");
+        cfg.tls_port = port;
         continue;
       }
       if (arg == "--discovery-port" && i + 1 < argc) {

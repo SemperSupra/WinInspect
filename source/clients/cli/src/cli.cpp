@@ -16,6 +16,10 @@
 
 #include "wininspect/core.hpp"
 #include "wininspect/tinyjson.hpp"
+#include "response_outcome.hpp"
+#include "plain_output.hpp"
+#include "lifecycle_receipt.hpp"
+#include "wininspect/io_deadline.hpp"
 #include "wininspect/compress.hpp"
 #include "wininspect/network_config.hpp"
 #include "wininspect/mdns.hpp"
@@ -132,6 +136,7 @@ struct Conn
           return false;
         uint32_t raw_size;
         memcpy(&raw_size, m.data(), 4);
+        raw_size = ntohl(raw_size);
         if (raw_size == 0 || raw_size > wininspect::MAX_MESSAGE_SIZE)
           return false;
         std::vector<uint8_t> compressed(m.begin() + 4, m.end());
@@ -155,6 +160,35 @@ struct Conn
       return true;
     }
   }
+
+  // A lifecycle acknowledgement is small and uncompressed. Bound the newly
+  // introduced receipt wait; never wait for a missing shutdown reply forever.
+  bool receive_lifecycle_receipt(std::string& message) {
+    const auto deadline = wininspect::IoClock::now() + std::chrono::seconds(5);
+    if (is_tcp && !wininspect::io_nonblocking(s)) return false;
+    const auto read = [&](void* output, std::size_t length) {
+      if (is_tcp) return wininspect::io_read_exact(s, output, length, deadline);
+      auto* bytes = static_cast<unsigned char*>(output);
+      std::size_t done = 0;
+      while (done < length && wininspect::IoClock::now() < deadline) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(hPipe, nullptr, 0, nullptr, &available, nullptr)) return false;
+        if (!available) { Sleep(5); continue; }
+        const DWORD want = static_cast<DWORD>((std::min)(length-done, static_cast<std::size_t>(available)));
+        DWORD received = 0;
+        if (!ReadFile(hPipe, bytes+done, want, &received, nullptr) || !received) return false;
+        done += received;
+      }
+      return done == length && wininspect::IoClock::now() < deadline;
+    };
+    std::uint32_t length = 0;
+    if (!read(&length, sizeof(length))) return false;
+    if (is_tcp) length = ntohl(length);
+    if (!length || length > 64 * 1024) return false;
+    message.resize(length);
+    return read(message.data(), length);
+  }
+
 };
 
 static std::string get_config_path()
@@ -350,13 +384,13 @@ static bool require_force(const std::vector<std::string>& args)
     if (a == "--force")
       return true;
   }
-  std::cerr << "⚠ This is a destructive operation. Use --force to confirm.\n";
+  std::cerr << "Warning: This is a destructive operation. Use --force to confirm.\n";
   return false;
 }
 
-static int usage()
+static int usage(std::ostream& output = std::cerr, int exit_code = 2)
 {
-  std::cerr
+  output
       << "WinInspect " << wininspect::WININSPECT_VERSION
       << " — window inspection for Windows and Wine\n"
       << "Strix the Window Owl is your agent. You're always in control.\n"
@@ -454,9 +488,13 @@ static int usage()
       << "  See docs/CONFIGURATION_MANAGEMENT.md for details\n"
       << "\n"
       << "Output format:\n"
-      << "  --pretty   Human-readable output (tables, labels, colors)\n"
-      << "  --json     Raw JSON output (default)\n";
-  return 2;
+      << "  --pretty   Human-readable output (tables and labels)\n"
+      << "  --plain    Linear labelled output, suitable for narration; control characters escaped\n"
+      << "  --json     Raw JSON output (default)\n"
+      << "  --help, -h Show this help without connecting to a daemon\n"
+      << "\nExit status: 0 = successful command; 1 = failure or unknown outcome; 2 = usage error.\n"
+      << "Unknown outcomes require observation before retry; an RPC acknowledgement is not a desktop postcondition.\n";
+  return exit_code;
 }
 
 // ── Pretty-print helpers ───────────────────────────────────────────────────
@@ -868,6 +906,7 @@ int main(int argc, char** argv)
   int tcp_port = 1985;
   std::string session_id_arg;
   bool g_pretty = false;
+  bool g_plain = false;
 
   std::vector<std::string> args;
   for (int i = 1; i < argc; ++i) {
@@ -898,9 +937,19 @@ int main(int argc, char** argv)
     }
     else if (std::string(argv[i]) == "--pretty") {
       g_pretty = true;
+      g_plain = false;
     }
     else if (std::string(argv[i]) == "--json") {
       g_pretty = false;
+      g_plain = false;
+    }
+    else if (std::string(argv[i]) == "--plain") {
+      g_plain = true;
+      g_pretty = false;
+    }
+    else if (std::string(argv[i]) == "--help" || std::string(argv[i]) == "-h" ||
+             std::string(argv[i]) == "/?") {
+      return usage(std::cout, 0);
     }
     else if (std::string(argv[i]) == "--version" || std::string(argv[i]) == "-v") {
       return version();
@@ -913,14 +962,16 @@ int main(int argc, char** argv)
   if (args.empty())
     return usage();
   std::string cmd = args[0];
+  if (cmd == "help" && args.size() == 1) return usage(std::cout, 0);
 
   using namespace wininspect::json;
   Object params;
   params["canonical"] = true;
   // Protocol version — server rejects mismatched versions with clear error
   params["protocol_version"] = std::string(wininspect::PROTOCOL_VERSION);
-  // Signal compression support — server will compress large responses
-  params["accept_encoding"] = std::string("zlib");
+  // Advertise only the codec this build can decode.
+  if (const auto encoding = wininspect::compression_encoding(); !encoding.empty())
+    params["accept_encoding"] = std::string(encoding);
   if (!session_id_arg.empty()) {
     params["session_id"] = session_id_arg;
   }
@@ -949,7 +1000,7 @@ int main(int argc, char** argv)
     bool known_slow = (method == "process.execute" || method == "daemon.downloadUpdate" ||
                        method.find("mem.read") != std::string::npos);
     if (known_slow) {
-      std::cerr << "⏳ waiting for " << method << " ...\n";
+      std::cerr << "Waiting for " << method << " ...\n";
     }
 
     if (!conn.send(req) || !conn.recv(resp)) {
@@ -957,7 +1008,28 @@ int main(int argc, char** argv)
       conn.close();
       return 1;
     }
-    if (g_pretty) {
+    const auto outcome = wininspect_cli::classify_response(resp, "cli-1");
+    if (outcome == wininspect_cli::ResponseOutcome::Invalid) {
+      std::cerr << "invalid or uncorrelated daemon response; outcome unknown\n";
+      conn.close();
+      return 1;
+    }
+    if (g_plain) {
+      const auto envelope = parse(resp);
+      const auto& object = envelope.as_obj();
+      auto result = object.find("result");
+      if (outcome != wininspect_cli::ResponseOutcome::Success) {
+        auto error = object.find("error");
+        wininspect_cli::print_plain(std::cerr, error == object.end() ? envelope : error->second);
+      } else if (result != object.end()) {
+        wininspect_cli::print_plain(std::cout, result->second);
+      } else {
+        std::cerr << "Missing result; outcome unknown. Observe before retrying.\n";
+        conn.close();
+        return 1;
+      }
+    }
+    else if (g_pretty) {
       try {
         auto v = parse(resp);
         if (v.is_obj()) {
@@ -966,17 +1038,15 @@ int main(int argc, char** argv)
           auto ok_it = obj.find("ok");
           bool ok = (ok_it != obj.end() && ok_it->second.is_bool() && ok_it->second.as_bool());
           if (!ok) {
-            auto err = obj.find("error_message");
-            std::cout << "Error: "
-                      << (err != obj.end() && err->second.is_str() ? err->second.as_str()
-                                                                   : "unknown")
-                      << "\n";
+            // Preserve the native error envelope (including code) on stderr.
+            std::cerr << resp << "\n";
           }
           else if (result_it != obj.end() && result_it->second.is_obj()) {
             pretty_print_result(std::cout, method, result_it->second.as_obj());
           }
           else {
-            std::cout << "ok\n";
+            // Arrays, scalars and empty results are still useful observations.
+            std::cout << resp << "\n";
           }
         }
         else {
@@ -991,7 +1061,7 @@ int main(int argc, char** argv)
       std::cout << resp << "\n";
     }
     conn.close();
-    return 0;
+    return outcome == wininspect_cli::ResponseOutcome::Success ? 0 : 1;
   };
 
   if (cmd == "discover") {
@@ -1723,123 +1793,70 @@ int main(int argc, char** argv)
 
   // ── Daemon lifecycle ─────────────────────────────────────────────────
   if (cmd == "daemon") {
-    if (args.size() < 2)
-      return usage();
-    std::string sub = args[1];
-
-    if (sub == "status") {
-      Conn conn;
-      if (connect_daemon(conn, use_tcp, tcp_host, tcp_port)) {
-        conn.close();
-        // Connected — get detailed status
-        auto resp = send_and_print("daemon.status");
-        std::cout << "Daemon: running\n";
-        return resp;
-      }
-      std::cout << "Daemon: stopped\n";
-      return 0;
-    }
-
-    if (sub == "start") {
-      // Check if already running
-      Conn conn;
-      if (connect_daemon(conn, use_tcp, tcp_host, tcp_port)) {
-        conn.close();
-        std::cout << "Daemon is already running.\n";
-        return 0;
-      }
-      // Find wininspectd.exe next to the CLI binary
-      wchar_t modulePath[MAX_PATH];
-      GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
-      std::wstring dir = modulePath;
-      auto pos = dir.find_last_of(L"\\");
-      if (pos != std::wstring::npos)
-        dir = dir.substr(0, pos + 1);
-      std::wstring daemonPath = dir + L"wininspectd.exe";
-      // Use headless mode since we're launching from CLI
-      std::wstring cmdLine = L"\"" + daemonPath + L"\" --headless";
-      STARTUPINFOW si = {sizeof(si)};
-      PROCESS_INFORMATION pi;
-      if (CreateProcessW(daemonPath.c_str(), &cmdLine[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                         nullptr, nullptr, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        std::cout << "Daemon started.\n";
-        // Wait briefly for daemon to initialize, then verify
-        for (int retry = 0; retry < 10; retry++) {
-          Sleep(500);
-          Conn c2;
-          if (connect_daemon(c2, use_tcp, tcp_host, tcp_port)) {
-            c2.close();
-            std::cout << "Daemon ready.\n";
-            return 0;
-          }
-        }
-        std::cout << "Warning: Daemon launched but not responding yet.\n";
-        return 0;
-      }
-      std::cerr << "Failed to start daemon.\n";
+    if (args.size() != 2) return usage();
+    const std::string sub = args[1];
+    const auto failure = [&](const std::string& code, const std::string& message) {
+      Object error; error["code"] = code; error["message"] = message;
+      Object envelope; envelope["ok"] = false; envelope["error"] = error;
+      std::cerr << dumps(envelope) << "\n";
       return 1;
+    };
+    if (sub == "status") {
+      // A connection refusal does not prove stopped state. Show the actual
+      // daemon.status observation or propagate its failed/unknown outcome.
+      return send_and_print("daemon.status");
     }
-
-    if (sub == "stop") {
-      // Connect to daemon and terminate it gracefully
-      Conn conn;
-      if (!connect_daemon(conn, use_tcp, tcp_host, tcp_port)) {
-        std::cout << "Daemon is not running.\n";
-        return 0;
-      }
-      // Request daemon to shut down by sending a shutdown signal
-      // The daemon responds to daemon.shutdown
-      std::string req = make_req("cli-stop", "daemon.shutdown", {});
-      conn.send(req);
-      conn.close();
-      std::cout << "Daemon stopped.\n";
-      return 0;
+    if (sub == "stop" || sub == "restart") {
+      Conn connection;
+      if (!connect_daemon(connection, use_tcp, tcp_host, tcp_port))
+        return failure("E_NOT_DISPATCHED", "Cannot establish daemon state; no shutdown request sent");
+      Object stopParams;
+      stopParams["protocol_version"] = std::string(wininspect::PROTOCOL_VERSION);
+      stopParams["canonical"] = true;
+      std::string response;
+      const bool received = connection.send(make_req("cli-stop", "daemon.shutdown", stopParams)) &&
+          connection.receive_lifecycle_receipt(response);
+      connection.close();
+      if (!received)
+        return failure("E_OUTCOME_UNKNOWN", "Shutdown may have executed; stopped state is unknown. No replacement daemon was launched. Observe before retrying");
+      const auto receipt = wininspect_cli::shutdown_receipt(response, "cli-stop");
+      // Existing protocol has no qualified process-exit oracle. Never launch a
+      // second daemon after merely sending/acknowledging shutdown, or on refusal.
+      return failure(receipt.code, receipt.message);
     }
-
-    if (sub == "restart") {
-      // Stop then start
-      int stopResult = 0;
-      {
-        Conn conn;
-        if (connect_daemon(conn, use_tcp, tcp_host, tcp_port)) {
-          std::string req = make_req("cli-stop", "daemon.shutdown", {});
-          conn.send(req);
-          conn.close();
-          std::cout << "Daemon stopped.\n";
-          Sleep(1000);
-        }
+    if (sub == "start") {
+      // A remote/custom endpoint cannot be started by launching a default local
+      // executable. Preserve the target boundary and require its operator path.
+      if (use_tcp || g_pipe_name != L"\\\\.\\pipe\\wininspectd")
+        return failure("E_UNSUPPORTED_CLIENT_CONTRACT", "Local daemon start requires the default named pipe. Manage the selected endpoint through its approved operator lifecycle");
+      Conn connection;
+      if (connect_daemon(connection, false, tcp_host, tcp_port)) {
+        connection.close();
+        return send_and_print("daemon.status");
       }
-      // Fall through to start
-      wchar_t modulePath[MAX_PATH];
-      GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
-      std::wstring dir = modulePath;
-      auto pos = dir.find_last_of(L"\\");
-      if (pos != std::wstring::npos)
-        dir = dir.substr(0, pos + 1);
-      std::wstring daemonPath = dir + L"wininspectd.exe";
-      std::wstring cmdLine = L"\"" + daemonPath + L"\" --headless";
-      STARTUPINFOW si = {sizeof(si)};
-      PROCESS_INFORMATION pi;
-      if (CreateProcessW(daemonPath.c_str(), &cmdLine[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                         nullptr, nullptr, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        std::cout << "Daemon restarted.\n";
-        for (int retry = 0; retry < 10; retry++) {
-          Sleep(500);
-          Conn c2;
-          if (connect_daemon(c2, use_tcp, tcp_host, tcp_port)) {
-            c2.close();
-            std::cout << "Daemon ready.\n";
-            return 0;
-          }
-        }
-      }
-      return 0;
+      const DWORD connectionError = GetLastError();
+      if (connectionError != ERROR_FILE_NOT_FOUND)
+        return failure("E_NOT_DISPATCHED", "Cannot establish that the local daemon endpoint is absent; no process launched");
+      wchar_t modulePath[32768]{};
+      const DWORD length = GetModuleFileNameW(nullptr, modulePath, 32768);
+      if (!length || length >= 32768)
+        return failure("E_NOT_DISPATCHED", "Could not resolve the CLI executable directory; no process launched");
+      std::wstring directory(modulePath, length);
+      const auto separator = directory.find_last_of(L"\\");
+      if (separator == std::wstring::npos)
+        return failure("E_NOT_DISPATCHED", "Could not resolve the daemon executable path; no process launched");
+      directory.resize(separator+1);
+      const std::wstring daemonPath = directory + L"wininspectd.exe";
+      std::wstring command = L"\"" + daemonPath + L"\" --headless";
+      STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+      PROCESS_INFORMATION process{};
+      if (!CreateProcessW(daemonPath.c_str(), command.data(), nullptr, nullptr, FALSE,
+                          CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
+        return failure("E_NOT_DISPATCHED", "Windows refused the daemon process launch");
+      CloseHandle(process.hThread);
+      CloseHandle(process.hProcess);
+      return failure("E_READINESS_UNVERIFIED", "Windows accepted the daemon process launch; daemon readiness is unverified. Query daemon status before deciding whether another lifecycle action is needed");
     }
-
     return usage();
   }
 

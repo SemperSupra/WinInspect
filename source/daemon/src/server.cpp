@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include <windows.h>
 #include <sddl.h>
 #include <winsock2.h>
@@ -13,10 +14,12 @@
 
 #include "pipe.hpp"
 #include "server_state.hpp"
+#include "wininspect/pilot_policy.hpp"
 
 #include "wininspect/core.hpp"
 #include "wininspect/fake_backend.hpp"
 #include "wininspect/win32_backend.hpp"
+#include "wininspect/capture_process_win32.hpp"
 #include "wininspect/util_win32.hpp"
 
 #include "tcp_server.hpp"
@@ -36,6 +39,7 @@
 #include <future>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <fstream>
 #include <iostream>
 
@@ -59,6 +63,37 @@ namespace {
   }
 
   std::wstring g_pipe_name = L"\\\\.\\pipe\\wininspectd";
+
+  PSECURITY_DESCRIPTOR make_native_pipe_descriptor()
+  {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+      return nullptr;
+
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<BYTE> buffer(size);
+    const BOOL have_user = size != 0 &&
+        GetTokenInformation(token, TokenUser, buffer.data(), size, &size);
+    CloseHandle(token);
+    if (!have_user)
+      return nullptr;
+
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+    LPWSTR sid = nullptr;
+    if (!ConvertSidToStringSidW(user->User.Sid, &sid))
+      return nullptr;
+
+    // Match the duplex access requested by existing clients without granting
+    // the pipe account full control through this ACE.
+    const std::unique_ptr<wchar_t, decltype(&LocalFree)> sid_string(sid, LocalFree);
+    const std::wstring sddl = std::wstring(L"D:P(A;;GRGW;;;") + sid_string.get() + L")";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+      return nullptr;
+    return descriptor;
+  }
 
   void cleanup_sessions(ServerState* st)
   {
@@ -100,8 +135,10 @@ namespace {
   {
     CoInitGuard coinit;
     CoreEngine core(backend);
+    core.require_input_executor(true); // Deny until trusted bounded execution exists.
     core.set_admin_logs_enabled(admin_logs);
     core.set_read_only(read_only);
+    core.set_observer(&st->observer);
     core.set_daemon_state(ServerState::state_str(st->daemon_state));
     core.set_license_info(st->net_config.deployment, st->net_config.license_type);
     if (audit_all && st->control) {
@@ -130,8 +167,7 @@ namespace {
       }
     } guard{st->active_connections};
 
-    wininspect::PinGuard pin_guard;
-    bool version_checked = true;     // pipe clients always current
+    bool version_checked = false;    // every pipe connection must negotiate v0.5
     bool compress_responses = false; // pipe transport, no compression
     while (true) {
       wininspectd::PipeMessage m;
@@ -141,7 +177,7 @@ namespace {
       CoreResponse resp;
       bool canonical = false;
       bool close_connection = false;
-      pin_guard.clear();
+      wininspect::PinGuard pin_guard;
 
       // ── Process request via shared handler ──────────────────────────
       // Same process_request() used by TCP — handles session, snapshot,
@@ -163,8 +199,13 @@ namespace {
         resp.error_message = "response exceeds " + std::to_string(st->max_response_size) + " bytes";
         out = serialize_response_json(resp, canonical);
       }
-      wininspectd::pipe_write_message(hPipe, out);
-      // PinGuard handles unpin automatically at end of scope
+      // Deliver an explicit protocol error before closing the rejected
+      // pipe, rather than accepting an unchecked subsequent request.
+      if (!wininspectd::pipe_write_message(hPipe, out))
+        break;
+      if (close_connection)
+        break;
+      // PinGuard releases at the end of this request, before the next read.
     }
 
     FlushFileBuffers(hPipe);
@@ -177,7 +218,19 @@ namespace {
                   bool audit_all)
   {
     std::string pipe_name_narrow(g_pipe_name.begin(), g_pipe_name.end());
-    LOG_INFO("Named Pipe server starting on: " + pipe_name_narrow);
+    const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    const bool running_on_wine = ntdll && GetProcAddress(ntdll, "wine_get_version");
+    const std::unique_ptr<void, decltype(&LocalFree)> descriptor(
+        running_on_wine ? nullptr : make_native_pipe_descriptor(), LocalFree);
+    if (!running_on_wine && !descriptor) {
+      LOG_ERROR("Named Pipe protection could not be initialized; pipe listener disabled.");
+      return;
+    }
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), descriptor.get(), FALSE};
+    DWORD mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT;
+    if (!running_on_wine)
+      mode |= PIPE_REJECT_REMOTE_CLIENTS;
+    bool listener_created = false;
     while (running->load()) {
       // Check capacity BEFORE creating the pipe to avoid wasted overhead
       if (st->active_connections >= st->max_connections) {
@@ -185,41 +238,37 @@ namespace {
         continue;
       }
 
-      // Simplified named pipe for Wine compatibility:
-      // no security descriptor (SDDL not reliable under Wine),
-      // blocking WAIT mode (NOWAIT not supported on all Wine versions).
-      HANDLE hPipe = CreateNamedPipeW(g_pipe_name.c_str(), PIPE_ACCESS_DUPLEX,
-                                      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                                      PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, nullptr);
+      // Keep Wine's existing blocking pipe mode and default descriptor.
+      HANDLE hPipe = CreateNamedPipeW(g_pipe_name.c_str(), PIPE_ACCESS_DUPLEX, mode,
+                                      PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0,
+                                      running_on_wine ? nullptr : &security);
 
       if (hPipe == INVALID_HANDLE_VALUE) {
         LOG_ERROR("Failed to create Named Pipe: " + std::to_string(GetLastError()));
         break;
       }
+      if (!listener_created) {
+        LOG_INFO("Named Pipe listener created on: " + pipe_name_narrow);
+        listener_created = true;
+      }
 
       DWORD waitStart = GetTickCount();
+      bool connected = false;
       while (true) {
         BOOL ok = ConnectNamedPipe(hPipe, nullptr);
-        if (ok)
-          break; // Client connected
-        DWORD err = GetLastError();
-        if (err == ERROR_PIPE_CONNECTED)
-          break; // Client connected between Create and Connect
-        if (err != ERROR_PIPE_LISTENING) {
-          CloseHandle(hPipe);
-          break;
-        } // Real error
-        // No client yet — check shutdown and retry
-        if (!running->load()) {
-          CloseHandle(hPipe);
+        DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+        if (ok || err == ERROR_PIPE_CONNECTED) {
+          connected = true;
           break;
         }
-        // 5 second timeout on pipe wait to prevent hang during shutdown
-        if (GetTickCount() - waitStart > 5000) {
-          CloseHandle(hPipe);
+        if (err != ERROR_PIPE_LISTENING || !running->load() ||
+            GetTickCount() - waitStart > 5000)
           break;
-        }
         Sleep(50);
+      }
+      if (!connected) {
+        CloseHandle(hPipe);
+        continue;
       }
 
       LOG_DEBUG("Named Pipe connection accepted.");
@@ -306,8 +355,18 @@ namespace {
 
 int main(int argc, char** argv)
 {
+  // Internal, one-shot capture child enters before daemon config, credential,
+  // listener, observer or control initialization. Invalid child args cannot
+  // fall through into the daemon.
+  if (argc > 1 && std::string_view(argv[1]) == "--internal-capture-child-v1")
+    return capture_child_main(argc, argv, Win32Backend::capture_provider);
+  bool pilot_read_only = false;
+  for (int i = 1; i < argc; ++i)
+    if (std::string_view(argv[i]) == "--pilot-read-only")
+      pilot_read_only = true;
   bool headless = false;
   bool read_only = false;
+  bool observe_winevents = false; // opt-in, passive and metadata-minimal
   bool admin_logs = false;
   bool no_clipboard = false;
   bool no_config = false;
@@ -317,6 +376,12 @@ int main(int argc, char** argv)
   std::string http_token;
   std::string https_cert_pem;
   std::string https_key_pem;
+  // Explicit, ephemeral, read-only secret-mount paths for mTLS TCP. These are
+  // independent of HTTPS's legacy auto-generated/self-signed certificate.
+  std::string tls_cert_path;
+  std::string tls_key_path;
+  std::string tls_client_ca_path;
+  std::string tls_client_allowlist_path;
   std::string cert_pem_str; // Shared cert PEM for HTTPS + TLS TCP (populated below)
   std::string key_pem_str;  // Shared key PEM for HTTPS + TLS TCP
   std::string allow_str, deny_str;
@@ -363,7 +428,17 @@ int main(int argc, char** argv)
   }
 
   // Apply CLI overrides (flags override config file)
-  net_cfg = wininspectd::apply_cli_overrides(net_cfg, argc, argv);
+  try {
+    net_cfg = wininspectd::apply_cli_overrides(net_cfg, argc, argv);
+  } catch (const std::exception& error) {
+    LOG_ERROR(std::string("Invalid network arguments: ") + error.what());
+    return 1;
+  }
+
+  if (pilot_read_only && !configure_pilot_network(net_cfg)) {
+    LOG_ERROR("--pilot-read-only requires a valid mTLS port");
+    return 1;
+  }
 
   // Handle --dump-config (print effective config and exit)
   for (int i = 1; i < argc; ++i) {
@@ -373,12 +448,16 @@ int main(int argc, char** argv)
     }
   }
 
+  bool explicit_log_file = false;
+
   // Extract remaining flags not covered by apply_cli_overrides
   for (int i = 1; i < argc; ++i) {
     if (std::string(argv[i]) == "--headless")
       headless = true;
     if (std::string(argv[i]) == "--read-only")
       read_only = true;
+    if (std::string(argv[i]) == "--observe-winevents")
+      observe_winevents = true;
     if (std::string(argv[i]) == "--allow" && i + 1 < argc)
       allow_str = argv[++i];
     if (std::string(argv[i]) == "--deny" && i + 1 < argc)
@@ -396,8 +475,20 @@ int main(int argc, char** argv)
     if (std::string(argv[i]) == "--auth-keys" && i + 1 < argc) {
       auth_keys = argv[++i];
     }
-    if (std::string(argv[i]) == "--max-snapshots" && i + 1 < argc) {
-      max_snaps = std::stoi(argv[++i]);
+    if (std::string(argv[i]) == "--max-snapshots") {
+      try {
+        if (i + 1 >= argc)
+          throw std::invalid_argument("missing value");
+        const std::string value(argv[++i]);
+        std::size_t used = 0;
+        max_snaps = std::stoi(value, &used);
+        if (used != value.size() || max_snaps <= 0)
+          throw std::invalid_argument("invalid value");
+      }
+      catch (const std::exception&) {
+        LOG_ERROR("--max-snapshots requires a positive integer.");
+        return 1;
+      }
     }
     if (std::string(argv[i]) == "--max-conns" && i + 1 < argc) {
       max_conns = std::stoi(argv[++i]);
@@ -443,10 +534,30 @@ int main(int argc, char** argv)
     if (std::string(argv[i]) == "--https-key" && i + 1 < argc) {
       https_key_pem = argv[++i];
     }
+    const std::string_view tls_arg = argv[i];
+    std::string* tls_path = nullptr;
+    if (tls_arg == "--tls-cert")
+      tls_path = &tls_cert_path;
+    else if (tls_arg == "--tls-key")
+      tls_path = &tls_key_path;
+    else if (tls_arg == "--tls-client-ca")
+      tls_path = &tls_client_ca_path;
+    else if (tls_arg == "--tls-client-allowlist")
+      tls_path = &tls_client_allowlist_path;
+    if (tls_path) {
+      if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("--") ||
+          argv[i + 1][0] == '\0') {
+        LOG_ERROR("Missing path for mTLS option: " + std::string(tls_arg));
+        return 1;
+      }
+      *tls_path = argv[++i];
+      continue;
+    }
     if (std::string(argv[i]) == "--max-response-size" && i + 1 < argc) {
       max_response_size = std::stoi(argv[++i]);
     }
     if (std::string(argv[i]) == "--log-file" && i + 1 < argc) {
+      explicit_log_file = true;
       Logger::get().set_log_file(argv[++i]);
     }
     if (std::string(argv[i]) == "--log-level" && i + 1 < argc) {
@@ -464,7 +575,33 @@ int main(int argc, char** argv)
     }
   }
 
+  if (pilot_read_only) {
+    headless = true;
+    read_only = true;
+    no_clipboard = true;
+    observe_winevents = false;
+    admin_logs = false;
+  }
+  const bool any_tls_path = !tls_cert_path.empty() || !tls_key_path.empty() ||
+                            !tls_client_ca_path.empty() || !tls_client_allowlist_path.empty();
+  if (any_tls_path && net_cfg.tls_port == 0) {
+    LOG_ERROR("mTLS credential options require an explicit --tls-port.");
+    return 1;
+  }
+  if (net_cfg.tls_port > 0 &&
+      (tls_cert_path.empty() || tls_key_path.empty() || tls_client_ca_path.empty() ||
+       tls_client_allowlist_path.empty())) {
+    LOG_ERROR("--tls-port requires certificate, key, client CA and role allowlist paths.");
+    return 1;
+  }
+
   auto st = std::make_unique<ServerState>();
+  st->pilot_read_only = pilot_read_only;
+  st->snapshot_epoch = generate_uuid_v4();
+  if (!valid_snapshot_epoch(st->snapshot_epoch)) {
+    LOG_ERROR("Cannot establish unique snapshot lifetime; refusing daemon startup");
+    return 1;
+  }
   st->max_snapshots = (size_t)max_snaps;
   st->max_connections = max_conns;
   st->max_sessions = (size_t)max_sessions;
@@ -507,6 +644,8 @@ int main(int argc, char** argv)
   st->max_response_size = (size_t)max_response_size;
 
   auto backend = std::make_unique<Win32Backend>();
+  if (!backend->require_capture_process())
+    LOG_ERROR("Capture process isolation unavailable; capture remains denied");
 
   // Propagate config to backend
   json::Object bcfg;
@@ -523,7 +662,8 @@ int main(int argc, char** argv)
   LOG_INFO("Instance: " + net_cfg.identity.uuid + " (" + net_cfg.identity.name + ")");
   LOG_INFO("License: " + net_cfg.license_type + " · Deployment: " + net_cfg.deployment);
   // Auto-create log directory in config dir (if --log-file not specified)
-  Logger::get().set_log_dir(default_config_dir() + "/logs");
+  if (!explicit_log_file)
+    Logger::get().set_log_dir(default_config_dir() + "/logs");
   LOG_INFO("Environment: " + env.at("os").as_str() + " (" + env.at("arch").as_str() + ")");
   if (env.count("wine_version"))
     LOG_INFO("Wine Version: " + env.at("wine_version").as_str());
@@ -556,6 +696,33 @@ int main(int argc, char** argv)
     LOG_WARN("Unauthenticated non-loopback TCP explicitly enabled by operator.");
   }
 
+  // One process-local, read-only WinEvent pump; no additional daemon, IPC,
+  // elevated privilege, target resolver or desktop-control lease. Fail closed
+  // when an explicit opt-in cannot actually register both Win32 hooks.
+  if (observe_winevents && !st->observer.start()) {
+    LOG_ERROR("Native WinEvent observer could not register; refusing requested observer mode.");
+    return 1;
+  }
+
+  // One process-owned physical-input observer for BOTH headless and tray.
+  // The callback runs on its message-pump thread, never inside a Win32 hook.
+  // A failed or stale monitor makes TCP input admission fail closed.
+  auto physical_input = std::make_shared<wininspectd::PhysicalInputMonitor>(
+      [control = st->control.get()]() {
+        if (!control)
+          return;
+        const auto owner = control->current_controller();
+        if (owner == ControllerType::Agent || owner == ControllerType::Script)
+          control->notify_local_input();
+      });
+  st->physical_input = physical_input;
+  if (!physical_input->start()) {
+    LOG_ERROR("Physical-input observer unavailable: remote input remains denied.");
+  }
+  else {
+    LOG_INFO("Physical-input observer hooks registered (native HIL still required).");
+  }
+
   // ── Background Threads ──────────────────────────────────────────────────────
   std::vector<std::thread> bg_threads;
 
@@ -579,7 +746,14 @@ int main(int argc, char** argv)
   auto health_ok = std::make_shared<std::atomic<bool>>(true);
   bg_threads.emplace_back([running, st = st.get(), health_ok, &net_cfg]() {
     while (running->load()) {
-      Sleep(net_cfg.cleanup_interval_ms);
+      if (st->pilot_read_only) {
+        for (auto remaining = net_cfg.cleanup_interval_ms; remaining > 0 && running->load();
+             remaining -= 100)
+          Sleep(remaining < 100 ? remaining : 100);
+        if (!running->load()) break;
+      } else {
+        Sleep(net_cfg.cleanup_interval_ms);
+      }
       cleanup_sessions(st);
       *health_ok = running->load();
     }
@@ -588,20 +762,22 @@ int main(int argc, char** argv)
   // 3. Start Named Pipe server (background)
   // Try-catch wrapper: named pipes may fail or crash under Wine,
   // but the daemon should continue with TCP-only service.
-  LOG_INFO("Starting Named Pipe server (background)...");
-  bg_threads.emplace_back([running, st = st.get(), backend = backend.get(), read_only, require_auth,
-                           admin_logs, no_clipboard, auth_keys_data, audit_all]() {
-    try {
-      run_server(running.get(), st, backend, read_only, require_auth, admin_logs, no_clipboard,
-                 auth_keys_data, audit_all);
-    }
-    catch (const std::exception& e) {
-      LOG_WARN("Named Pipe server failed (continuing with TCP): " + std::string(e.what()));
-    }
-    catch (...) {
-      LOG_WARN("Named Pipe server crashed (continuing with TCP)");
-    }
-  });
+  if (!pilot_read_only) {
+    LOG_INFO("Starting Named Pipe server (background)...");
+    bg_threads.emplace_back([running, st = st.get(), backend = backend.get(), read_only, require_auth,
+                             admin_logs, no_clipboard, auth_keys_data, audit_all]() {
+      try {
+        run_server(running.get(), st, backend, read_only, require_auth, admin_logs, no_clipboard,
+                   auth_keys_data, audit_all);
+      }
+      catch (const std::exception& e) {
+        LOG_WARN("Named Pipe server failed (continuing with TCP): " + std::string(e.what()));
+      }
+      catch (...) {
+        LOG_WARN("Named Pipe server crashed (continuing with TCP)");
+      }
+    });
+  }
 
   // Shared update state (set by update thread, read by tray)
   auto update_state = std::make_shared<wininspectd::TrayManager::UpdateState>();
@@ -687,6 +863,7 @@ int main(int argc, char** argv)
     bg_threads.emplace_back([running, backend = backend.get(), &net_cfg, read_only, no_clipboard,
                              http_token, st = st.get(), audit_all]() {
       wininspect::CoreEngine http_core(backend);
+    http_core.require_input_executor(true); // Deny until trusted bounded execution exists.
       http_core.set_read_only(read_only);
       http_core.set_license_info(net_cfg.deployment, net_cfg.license_type);
       if (audit_all && st->control) {
@@ -694,7 +871,7 @@ int main(int argc, char** argv)
           st->control->log_action(req.method, req.params, resp.ok, 0);
         });
       }
-      wininspectd::run_http_server(running.get(), net_cfg.http_port, http_core,
+      wininspectd::run_http_server(running.get(), net_cfg.http_port, net_cfg.bind, http_core,
                                    &http_core.metrics_collector_, st, http_token,
                                    read_only, no_clipboard, net_cfg.https_port);
     });
@@ -734,8 +911,10 @@ int main(int argc, char** argv)
       bg_threads.emplace_back([running, backend = backend.get(), &net_cfg, read_only, no_clipboard,
                                http_token, cert_pem_str, key_pem_str]() {
         wininspect::CoreEngine https_core(backend);
+    https_core.require_input_executor(true); // Deny until trusted bounded execution exists.
+        https_core.set_read_only(read_only);
         https_core.set_license_info(net_cfg.deployment, net_cfg.license_type);
-        wininspectd::run_https_server(running.get(), net_cfg.https_port, https_core, http_token,
+        wininspectd::run_https_server(running.get(), net_cfg.https_port, net_cfg.bind, https_core, http_token,
                                       read_only, no_clipboard, cert_pem_str, key_pem_str);
       });
     }
@@ -744,35 +923,86 @@ int main(int argc, char** argv)
     }
   }
 
+  int exit_status = 0;
   // 6. TCP server
   auto tcp = std::make_shared<wininspectd::TcpServer>(st.get(), backend.get());
 
-  // Start TLS-wrapped TCP listener on a background thread (if configured)
-  if (net_cfg.tls_port > 0 && !cert_pem_str.empty() && !key_pem_str.empty()) {
-    LOG_INFO("Starting TLS TCP server on port " + std::to_string(net_cfg.tls_port) + "...");
-    bg_threads.emplace_back([running, tcp, &net_cfg, auth_keys_data, read_only, admin_logs,
-                             no_clipboard, cert_pem_str, key_pem_str]() {
-      tcp->start_tls(running.get(), net_cfg, cert_pem_str, key_pem_str, auth_keys_data, read_only,
-                     admin_logs, no_clipboard);
-    });
+  // The TCP control listener is mTLS-only. Read credentials from externally
+  // provisioned, disposable secret mounts; never persist cert/key bytes in
+  // the application image or substitute an HTTPS self-signed identity.
+  if (net_cfg.tls_port > 0) {
+    auto read_pem = [](const std::string& file, std::string& output) -> bool {
+      if (file.empty())
+        return false;
+      std::ifstream input(file, std::ios::binary | std::ios::ate);
+      if (!input)
+        return false;
+      const auto length = input.tellg();
+      if (length <= 0 || length > std::streamoff(1024 * 1024))
+        return false;
+      output.resize(static_cast<size_t>(length));
+      input.seekg(0, std::ios::beg);
+      return static_cast<bool>(input.read(output.data(),
+                                          static_cast<std::streamsize>(length)));
+    };
+    std::string mtls_cert, mtls_key, mtls_client_ca, mtls_allowlist;
+    if (!read_pem(tls_cert_path, mtls_cert) ||
+        !read_pem(tls_key_path, mtls_key) ||
+        !read_pem(tls_client_ca_path, mtls_client_ca) ||
+        !read_pem(tls_client_allowlist_path, mtls_allowlist)) {
+      LOG_ERROR("mTLS TCP disabled: cert/key/client CA/role allowlist required.");
+    } else {
+      LOG_INFO("Starting mTLS TCP listener on port " + std::to_string(net_cfg.tls_port));
+      auto serve_tls = [running, tcp, &net_cfg, read_only, admin_logs,
+                               no_clipboard, mtls_cert, mtls_key,
+                               mtls_client_ca, mtls_allowlist,
+                               tls_client_allowlist_path]() {
+        tcp->start_tls(running.get(), net_cfg, mtls_cert, mtls_key,
+                       mtls_client_ca, mtls_allowlist,
+                       tls_client_allowlist_path, read_only,
+                       admin_logs, no_clipboard);
+      };
+      if (pilot_read_only) {
+        // The only pilot listener owns the main thread. Its return cannot
+        // leave a headless process waiting indefinitely without a listener.
+        try {
+          serve_tls();
+        } catch (...) {
+          LOG_ERROR("Pilot mTLS listener failed");
+        }
+      } else {
+        bg_threads.emplace_back(std::move(serve_tls));
+      }
+    }
   }
 
-  // Transition to running state before blocking
-  st->daemon_state = ServerState::State::Running;
+  if (pilot_read_only) {
+    if (running->exchange(false)) {
+      LOG_ERROR("Pilot mTLS listener unavailable or stopped unexpectedly");
+      exit_status = 1;
+    }
+  } else {
+    st->daemon_state = ServerState::State::Running;
+  }
 
   if (!headless) {
-    // Tray mode: start TCP in background, run message loop
-    LOG_INFO("Starting TCP Server (background) for tray mode...");
-    bg_threads.emplace_back(
-        [running, tcp, &net_cfg, auth_keys_data, read_only, admin_logs, no_clipboard,
-         allow_unauthenticated_nonloopback]() {
-          try {
-            tcp->start(running.get(), net_cfg, auth_keys_data, read_only, admin_logs, no_clipboard,
-                       allow_unauthenticated_nonloopback);
-          }
-          catch (...) {
-          }
-        });
+    // If mTLS is configured, never expose the legacy plaintext TCP
+    // listener in parallel as a downgrade path. Named pipe and HTTPS have
+    // distinct policies and remain separate migration gates.
+    if (net_cfg.tls_port <= 0) {
+      LOG_INFO("Starting legacy TCP listener (no mTLS configured).");
+      bg_threads.emplace_back(
+          [running, tcp, &net_cfg, auth_keys_data, read_only, admin_logs, no_clipboard,
+           allow_unauthenticated_nonloopback]() {
+            try {
+              tcp->start(running.get(), net_cfg, auth_keys_data,
+                         read_only, admin_logs, no_clipboard,
+                         allow_unauthenticated_nonloopback);
+            }
+            catch (...) {
+            }
+          });
+    }
     wininspectd::TrayManager tray([running = running, st = st.get(), tcp = tcp]() {
       LOG_INFO("Shutdown requested via tray.");
       *running = false;
@@ -794,11 +1024,10 @@ int main(int argc, char** argv)
       // Optional control indicators (tray badge, cursor, border, audio)
       auto indicator = std::make_shared<wininspectd::IndicatorManager>();
       indicator->init(GetModuleHandle(nullptr), tray.get_hwnd());
-      tray.set_indicator_callback([indicator, st = st.get(), backend = backend.get()]() {
+      tray.set_indicator_callback([indicator, st = st.get()]() {
         if (st && st->control) {
-          // Detect local human input (keyboard/mouse) and auto-release agent
-          if (backend->poll_local_input())
-            st->control->notify_local_input();
+          // Monitoring is now owned by the same dedicated observer in tray
+          // and headless modes; the tray only presents the current state.
           indicator->update(st->control->current_controller());
         }
       });
@@ -807,14 +1036,20 @@ int main(int argc, char** argv)
     }
   }
   else {
-    // Headless mode: start TCP on main thread (blocking)
-    LOG_INFO("Starting TCP Server (blocking main thread)...");
-    try {
-      tcp->start(running.get(), net_cfg, auth_keys_data, read_only, admin_logs, no_clipboard,
-                 allow_unauthenticated_nonloopback);
-    }
-    catch (...) {
-      LOG_ERROR("TCP Server fatal error.");
+    // mTLS-only mode keeps the daemon alive without a plaintext TCP
+    // listener. All build/deployment credentials remain external secrets.
+    if (net_cfg.tls_port > 0) {
+      while (running->load())
+        Sleep(100);
+    } else {
+      LOG_INFO("Starting legacy TCP listener (no mTLS configured).");
+      try {
+        tcp->start(running.get(), net_cfg, auth_keys_data, read_only,
+                   admin_logs, no_clipboard, allow_unauthenticated_nonloopback);
+      }
+      catch (...) {
+        LOG_ERROR("TCP Server fatal error.");
+      }
     }
   }
 
@@ -828,7 +1063,17 @@ int main(int argc, char** argv)
     if (t.joinable())
       t.join();
   }
+  if (pilot_read_only) {
+    // The accept loop and cleanup thread have both finished. Keep the
+    // backend alive until all tracked clients finish.
+    tcp->stop();
+    for (auto& client : st->client_threads)
+      if (client.t.joinable()) client.t.join();
+  }
+  if (st->physical_input)
+    st->physical_input->stop();
+  st->observer.stop();
   LOG_INFO("Daemon shutdown complete.");
-  return 0;
+  return exit_status;
 }
 #endif

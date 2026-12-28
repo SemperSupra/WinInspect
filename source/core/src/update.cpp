@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: PolyForm-NC-1.0.0
 // Copyright (c) 2026 Mark E. DeYoung
 
-#ifdef _WIN32
-#include <windows.h>
-#include <winhttp.h>
+#include "wininspect/update.hpp"
 #include <sstream>
 #include <vector>
 #include <cstdlib>
 
-#include "wininspect/update.hpp"
+#if defined(_WIN32)
+#include <windows.h>
+#include <winhttp.h>
 #include "wininspect/tinyjson.hpp"
 #include "wininspect/logger.hpp"
 #include <bcrypt.h>
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
+#endif
 
 namespace wininspect::update {
 
@@ -54,6 +55,8 @@ namespace wininspect::update {
     }
     return 0;
   }
+
+#if defined(_WIN32)
 
   // Helper: make an HTTPS GET request and return the response body
   static std::string https_get(const std::wstring& host, const std::wstring& path)
@@ -182,7 +185,7 @@ namespace wininspect::update {
       size_t slash = rest.find('/');
       if (slash == std::string::npos) {
         host = rest;
-        path = "/";
+        path.assign(1, '/');
       }
       else {
         host = rest.substr(0, slash);
@@ -195,7 +198,7 @@ namespace wininspect::update {
       size_t slash = rest.find('/');
       if (slash == std::string::npos) {
         host = rest;
-        path = "/";
+        path.assign(1, '/');
       }
       else {
         host = rest.substr(0, slash);
@@ -425,5 +428,32 @@ namespace wininspect::update {
     return true;
   }
 
-} // namespace wininspect::update
+#else
+
+  UpdateInfo check_for_update(const std::string& /*current_version*/)
+  {
+    UpdateInfo info;
+    info.error = "Update check is not supported on non-Windows platforms";
+    return info;
+  }
+
+  std::string download_update(const std::string& /*url*/, const std::string& /*version_tag*/,
+                              const std::string& /*type_hint*/)
+  {
+    return "";
+  }
+
+  bool verify_checksum(const std::string& /*file_path*/, const std::string& /*expected_hex*/)
+  {
+    return false;
+  }
+
+  bool apply_update(const std::string& /*installer_path*/,
+                    const std::string& /*restart_command*/)
+  {
+    return false;
+  }
+
 #endif
+
+} // namespace wininspect::update

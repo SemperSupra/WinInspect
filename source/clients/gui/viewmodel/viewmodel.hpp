@@ -3,8 +3,10 @@
 // Copyright (c) 2026 Mark E. DeYoung
 
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
+#include "observation_error.hpp"
 
 namespace wininspect_gui {
 
@@ -43,6 +45,8 @@ namespace wininspect_gui {
     ITransport* t_;
     std::vector<Node> tree_;
     std::vector<Property> props_;
+    std::string snapshot_id_;
+    std::set<std::string> observed_handles_;
   };
 
 } // namespace wininspect_gui

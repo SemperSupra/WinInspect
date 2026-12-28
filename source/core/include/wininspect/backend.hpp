@@ -121,9 +121,10 @@ namespace wininspect {
     [[nodiscard]] virtual bool input_hook_enable(bool enabled) = 0;
 
     // UI Automation
-    [[nodiscard]] virtual std::vector<UIElementInfo> inspect_ui_elements(hwnd_u64 parent) = 0;
-    [[nodiscard]] virtual bool invoke_ui_element(hwnd_u64 hwnd,
-                                                 const std::string& automation_id) = 0;
+    [[nodiscard]] virtual UIInspectResult inspect_ui_elements(hwnd_u64 parent) = 0;
+    [[nodiscard]] virtual UIInvokeResult invoke_ui_element(
+        hwnd_u64 hwnd, const std::string& automation_id,
+        const std::string& expected_target_epoch) = 0;
 
     [[nodiscard]] virtual Capabilities get_capabilities() = 0;
     [[nodiscard]] virtual json::Object get_env_metadata() = 0;
@@ -138,8 +139,12 @@ namespace wininspect {
     [[nodiscard]] virtual std::vector<Event> poll_events(const Snapshot& old_snap,
                                                          const Snapshot& new_snap) = 0;
 
-    /// Poll for local human input (keyboard/mouse activity since last call).
-    /// Returns true if input was detected since the previous poll.
+    /// Conservative keyboard/cursor ACTIVITY hint since the previous sample.
+    /// This cannot distinguish physical humans from injected events; true may
+    /// over-report activity, and false does not prove no physical input.
+    /// Do NOT use as proof a physical-human observer is armed for remote
+    /// actuation. A separate provenance-aware, health-monitored sensor is
+    /// required for release-safe takeover across headless and tray modes.
     [[nodiscard]] virtual bool poll_local_input() = 0;
 
     // Daemon lifecycle state (for diagnostics)

@@ -1,4 +1,7 @@
 #include "wininspect/base64.hpp"
+#include "wininspect/capture_layout.hpp"
+#include "wininspect/capture_process_win32.hpp"
+#include "wininspect/process_execution_win32.hpp"
 #include "wininspect/logger.hpp"
 #include "wininspect/network_config.hpp"
 // SPDX-License-Identifier: PolyForm-NC-1.0.0
@@ -7,21 +10,24 @@
 #include "wininspect/win32_backend.hpp"
 #include "wininspect/util_win32.hpp"
 #include "wininspect/update.hpp"
+#include "win32_utf8.hpp"
+#include "wininspect/uia_target_stamp.hpp"
 
 // MinGW compatibility: UIA header spells this TreeScope_SubTree (capital T)
 // while MSVC uses TreeScope_Subtree. Keep both happy.
-#ifndef TreeScope_Subtree
+#ifdef __MINGW32__
 #define TreeScope_Subtree TreeScope_SubTree
 #endif
 
 #include <chrono>
+#include <climits>
 #include <thread>
 #include <future>
 #include <regex>
-#include <tlhelp32.h>
-#include <winsvc.h>
 
 #ifdef _WIN32
+#include <tlhelp32.h>
+#include <winsvc.h>
 #include <uiautomation.h>
 #include <comdef.h>
 #include <psapi.h>
@@ -411,13 +417,6 @@ namespace wininspect {
     return std::make_pair(z, count);
   }
 
-  std::string Color::to_hex() const
-  {
-    char buf[8];
-    snprintf(buf, sizeof(buf), "#%02X%02X%02X", r, g, b);
-    return buf;
-  }
-
   bool Win32Backend::set_property(hwnd_u64 hwnd_u, const std::string& name,
                                   const std::string& value)
   {
@@ -506,11 +505,8 @@ namespace wininspect {
       return false;
 
     std::wstring wtext;
-    int len = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, NULL, 0);
-    if (len > 0) {
-      wtext.resize(len - 1);
-      MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wtext.data(), len);
-    }
+    if (!detail::utf8_to_utf16(text, wtext))
+      return false;
 
     for (wchar_t c : wtext) {
       PostMessageW(hwnd, WM_CHAR, c, 0);
@@ -643,65 +639,19 @@ namespace wininspect {
 
   ProcessExecResult Win32Backend::execute_process(const std::string& cmd, const std::string& args)
   {
-    ProcessExecResult result;
-
-    // Build command line
     std::string full_cmd = cmd;
     if (!args.empty())
       full_cmd += " " + args;
-
-    SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
-    HANDLE hStdoutRd, hStdoutWr, hStderrRd, hStderrWr;
-
-    if (!CreatePipe(&hStdoutRd, &hStdoutWr, &sa, 0))
-      return result;
-    if (!CreatePipe(&hStderrRd, &hStderrWr, &sa, 0)) {
-      CloseHandle(hStdoutRd);
-      CloseHandle(hStdoutWr);
+    std::wstring command;
+    if (cmd.empty() || full_cmd.size() > 4 * 32767 ||
+        !detail::utf8_to_utf16(full_cmd, command)) {
+      ProcessExecResult result;
+      result.cleanup_verified = true;
+      result.failure_stage = "command_utf8";
+      result.native_error = ERROR_INVALID_PARAMETER;
       return result;
     }
-
-    SafeHandle stdout_rd(hStdoutRd), stderr_rd(hStderrRd);
-
-    STARTUPINFOW si = {0};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.hStdOutput = hStdoutWr;
-    si.hStdError = hStderrWr;
-    si.wShowWindow = SW_HIDE;
-
-    std::wstring wcmd(full_cmd.begin(), full_cmd.end());
-    PROCESS_INFORMATION pi;
-
-    if (!CreateProcessW(NULL, &wcmd[0], NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-      CloseHandle(hStdoutWr);
-      CloseHandle(hStderrWr);
-      return result;
-    }
-
-    result.pid = pi.dwProcessId;
-    SafeHandle hProcess(pi.hProcess), hThread(pi.hThread);
-
-    // Close our write-end handles so ReadFile sees EOF
-    CloseHandle(hStdoutWr);
-    CloseHandle(hStderrWr);
-
-    // Read stdout
-    char buf[4096];
-    DWORD read;
-    while (ReadFile(stdout_rd.get(), buf, sizeof(buf), &read, NULL) && read > 0)
-      result.stdout_str.append(buf, read);
-
-    // Read stderr
-    while (ReadFile(stderr_rd.get(), buf, sizeof(buf), &read, NULL) && read > 0)
-      result.stderr_str.append(buf, read);
-
-    WaitForSingleObject(hProcess.get(), 30000);
-    DWORD ec;
-    if (GetExitCodeProcess(hProcess.get(), &ec))
-      result.exit_code = (int)ec;
-
-    return result;
+    return execute_process_command(std::move(command));
   }
 
   static DWORD dxgi_row_bytes(int w)
@@ -736,6 +686,17 @@ namespace wininspect {
         FAILED(output->QueryInterface(__uuidof(IDXGIOutput1), (void**)&output1)))
       return std::nullopt;
 
+    // Output 0 is not necessarily the requested display. Only accept exact
+    // unrotated output coordinates; otherwise let a later strategy handle it.
+    DXGI_OUTPUT_DESC output_desc{};
+    if (FAILED(output->GetDesc(&output_desc)) ||
+        output_desc.Rotation != DXGI_MODE_ROTATION_IDENTITY)
+      return std::nullopt;
+    const auto& bounds = output_desc.DesktopCoordinates;
+    if (region.left < bounds.left || region.top < bounds.top ||
+        region.right > bounds.right || region.bottom > bounds.bottom)
+      return std::nullopt;
+
     // Create output duplication
     ComPtr<IDXGIOutputDuplication> duplication;
     hr = output1->DuplicateOutput(d3d_device, &duplication);
@@ -761,20 +722,25 @@ namespace wininspect {
     D3D11_TEXTURE2D_DESC full_desc;
     desktop_texture->GetDesc(&full_desc);
 
-    // Clamp region to desktop bounds
-    int clamp_left = (std::max)(0, (int)region.left);
-    int clamp_top = (std::max)(0, (int)region.top);
-    int clamp_right = (std::min)((int)full_desc.Width, (int)region.right);
-    int clamp_bottom = (std::min)((int)full_desc.Height, (int)region.bottom);
-    int cap_w = clamp_right - clamp_left;
-    int cap_h = clamp_bottom - clamp_top;
-    if (cap_w <= 0 || cap_h <= 0) {
+    // Exact output-relative region, never silently clamp the requested extent.
+    const auto offset_x = static_cast<std::int64_t>(region.left) - bounds.left;
+    const auto offset_y = static_cast<std::int64_t>(region.top) - bounds.top;
+    const auto end_x = static_cast<std::int64_t>(region.right) - bounds.left;
+    const auto end_y = static_cast<std::int64_t>(region.bottom) - bounds.top;
+    const auto cap_w = w;
+    const auto cap_h = h;
+    if (offset_x < 0 || offset_y < 0 || end_x > full_desc.Width ||
+        end_y > full_desc.Height || offset_x > INT_MAX || offset_y > INT_MAX) {
       duplication->ReleaseFrame();
       return std::nullopt;
     }
 
-    // Create staging texture for CPU read
+    // Create staging texture for only the requested region, not a full desktop copy.
     D3D11_TEXTURE2D_DESC staging_desc = full_desc;
+    staging_desc.Width = static_cast<UINT>(cap_w);
+    staging_desc.Height = static_cast<UINT>(cap_h);
+    staging_desc.MipLevels = 1;
+    staging_desc.ArraySize = 1;
     staging_desc.BindFlags = 0;
     staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     staging_desc.Usage = D3D11_USAGE_STAGING;
@@ -787,8 +753,10 @@ namespace wininspect {
       return std::nullopt;
     }
 
-    // Copy desktop texture to staging (whole texture, then sub-rect in Map)
-    d3d_context->CopyResource(staging_texture, desktop_texture);
+    // Copy precisely the validated output-relative rectangle.
+    const D3D11_BOX box{static_cast<UINT>(offset_x), static_cast<UINT>(offset_y), 0,
+                        static_cast<UINT>(end_x), static_cast<UINT>(end_y), 1};
+    d3d_context->CopySubresourceRegion(staging_texture, 0, 0, 0, 0, desktop_texture, 0, &box);
     duplication->ReleaseFrame();
 
     // Map the staging texture for reading
@@ -823,7 +791,7 @@ namespace wininspect {
     uint8_t* dst_base = buffer.data() + bfh.bfOffBits;
 
     for (int y = 0; y < cap_h; y++) {
-      const uint8_t* src_row = src_base + ((clamp_top + y) * mapped.RowPitch) + (clamp_left * 4);
+      const uint8_t* src_row = src_base + (static_cast<std::size_t>(y) * mapped.RowPitch);
       uint8_t* dst_row = dst_base + ((cap_h - 1 - y) * bmp_row);
       for (int x = 0; x < cap_w; x++) {
         dst_row[x * 3 + 0] = src_row[x * 4 + 0]; // B
@@ -847,14 +815,13 @@ namespace wininspect {
 
   std::optional<ScreenCapture> Win32Backend::gdi_capture_impl(Rect region)
   {
-    int w = region.right - region.left;
-    int h = region.bottom - region.top;
-    if (w <= 0 || h <= 0)
-      return std::nullopt;
-
+    const auto layout = capture_layout(region.left, region.top, region.right, region.bottom);
+    if (!layout) return std::nullopt;
+    const int w = static_cast<int>(layout->width), h = static_cast<int>(layout->height);
+    // Allocate the exact 24-bit stride before acquiring GDI resources.
+    auto buffer = blank_capture_bmp(*layout);
     HDC hdcScreen = GetDC(NULL);
-    if (!hdcScreen)
-      return std::nullopt;
+    if (!hdcScreen) return std::nullopt;
     HDC hdcMem = CreateCompatibleDC(hdcScreen);
     if (!hdcMem) {
       ReleaseDC(NULL, hdcScreen);
@@ -866,68 +833,29 @@ namespace wininspect {
       ReleaseDC(NULL, hdcScreen);
       return std::nullopt;
     }
-    SelectObject(hdcMem, hbm);
-
-    if (!BitBlt(hdcMem, 0, 0, w, h, hdcScreen, region.left, region.top, SRCCOPY)) {
-      DeleteObject(hbm);
-      DeleteDC(hdcMem);
-      ReleaseDC(NULL, hdcScreen);
-      return std::nullopt;
+    const HGDIOBJ previous = SelectObject(hdcMem, hbm);
+    bool captured = false;
+    if (previous && previous != HGDI_ERROR) {
+      captured = BitBlt(hdcMem, 0, 0, w, h, hdcScreen, region.left, region.top, SRCCOPY) != FALSE;
+      // GetDIBits requires the bitmap not be selected into a DC.
+      const auto restored = SelectObject(hdcMem, previous);
+      captured = captured && restored && restored != HGDI_ERROR;
     }
-
-    BITMAP bmp;
-    GetObject(hbm, sizeof(BITMAP), &bmp);
-
-    BITMAPFILEHEADER bfh = {0};
-    bfh.bfType = 0x4D42;
-    bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-    bfh.bfSize = bfh.bfOffBits + bmp.bmWidthBytes * bmp.bmHeight;
-
-    BITMAPINFOHEADER bih = {};
-    bih.biSize = sizeof(BITMAPINFOHEADER);
-    bih.biWidth = bmp.bmWidth;
-    bih.biHeight = bmp.bmHeight;
-    bih.biPlanes = 1;
-    bih.biBitCount = 24;
-    bih.biCompression = BI_RGB;
-
-    std::vector<uint8_t> buffer;
-    buffer.resize(bfh.bfSize);
-    memcpy(buffer.data(), &bfh, sizeof(bfh));
-    memcpy(buffer.data() + sizeof(bfh), &bih, sizeof(bih));
-    GetDIBits(hdcMem, hbm, 0, h, buffer.data() + bfh.bfOffBits, (BITMAPINFO*)&bih, DIB_RGB_COLORS);
-
-    ScreenCapture sc;
-    sc.width = w;
-    sc.height = h;
-    sc.data_b64 = base64::encode(buffer);
-
-    DeleteObject(hbm);
     DeleteDC(hdcMem);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 24;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    bmi.bmiHeader.biSizeImage = layout->pixel_bytes;
+    const int rows = captured ? GetDIBits(hdcScreen, hbm, 0, static_cast<UINT>(h),
+        buffer.data() + capture_bmp_header_bytes, &bmi, DIB_RGB_COLORS) : 0;
+    DeleteObject(hbm);
     ReleaseDC(NULL, hdcScreen);
-    return sc;
-  }
-
-  // ────────────────────────────────────────────────────────────────────────────
-  // GDI capture with timeout — prevents indefinite hangs on locked/disconnected
-  // sessions (common on Hyper-V VMs and RDP-disconnected desktops).
-  // The GDI BitBlt call blocks indefinitely in these session states.
-  // ────────────────────────────────────────────────────────────────────────────
-
-  std::optional<ScreenCapture> Win32Backend::gdi_capture_with_timeout(Rect region, int timeout_ms)
-  {
-    // Wrap the GDI capture in a future with a timeout.
-    // std::async adds ~2s overhead under Wine 9.x, but this is the capture
-    // path (not the request dispatch path) so the latency is acceptable.
-    auto future =
-        std::async(std::launch::async, [this, region]() { return gdi_capture_impl(region); });
-
-    if (future.wait_for(std::chrono::milliseconds(timeout_ms)) == std::future_status::timeout) {
-      LOG_WARN("GDI capture timed out after " + std::to_string(timeout_ms) +
-               "ms — session may be locked or disconnected");
-      return std::nullopt;
-    }
-    return future.get();
+    if (rows != h) return std::nullopt;
+    return ScreenCapture{w, h, base64::encode(buffer)};
   }
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -1109,48 +1037,70 @@ namespace wininspect {
   //      on Hyper-V Basic Display Adapter or Wine
   //   2. WARP D3D11 software device (Windows only, reliable on Hyper-V)
   //   3. GDI BitBlt with timeout (universal fallback, timeout guards against
-  //      indefinite hangs on locked/disconnected sessions)
+  //      bounded caller wait, not cancellation of a graphics provider)
   // ────────────────────────────────────────────────────────────────────────────
+
+  Win32Backend::~Win32Backend() = default;
+
+  bool Win32Backend::require_capture_process()
+  {
+    // Startup-only transition. Never reset a latched containment fault.
+    if (capture_process_required_) return false;
+    capture_process_required_ = true;
+    try {
+      capture_process_ = std::make_unique<NativeCaptureSupervisor>();
+      return capture_process_->ready();
+    } catch (...) {
+      capture_process_.reset();
+      return false;
+    }
+  }
+
+  std::optional<ScreenCapture> Win32Backend::capture_provider(Rect region, bool dxgi, bool wine)
+  {
+    if (!capture_layout(region.left, region.top, region.right, region.bottom))
+      return std::nullopt;
+    if (dxgi) {
+      auto result = try_dxgi_capture(region);
+      if (result) return result;
+    }
+    if (!wine) {
+      auto result = try_warp_capture(region);
+      if (result) return result;
+    }
+    return gdi_capture_impl(region);
+  }
 
   std::optional<ScreenCapture> Win32Backend::capture_screen(Rect region)
   {
-    int w = region.right - region.left;
-    int h = region.bottom - region.top;
-    if (w <= 0 || h <= 0)
+    if (!capture_layout(region.left, region.top, region.right, region.bottom))
       return std::nullopt;
-
-    // Strategy 1: DXGI Desktop Duplication (GPU-native, fastest)
-    if (dxgi_available_) {
-      auto dxgi_result = try_dxgi_capture(region);
-      if (dxgi_result) {
-        LOG_DEBUG("capture_screen: DXGI OK");
-        return dxgi_result;
+    const bool dxgi = dxgi_available_, wine = is_wine_;
+    if (capture_process_required_) {
+      if (!capture_process_) return std::nullopt;
+      auto receipt = capture_process_->capture(region, dxgi, wine);
+      switch (receipt.outcome) {
+      case NativeCaptureOutcome::Complete: return std::move(receipt.result);
+      case NativeCaptureOutcome::Busy: LOG_DEBUG("capture: isolated worker busy"); break;
+      case NativeCaptureOutcome::TimedOut: LOG_WARN("capture: isolated worker deadline expired"); break;
+      case NativeCaptureOutcome::Faulted: LOG_ERROR("capture: process containment cleanup unverified; admission fenced"); break;
+      default: LOG_WARN("capture: isolated provider unavailable or invalid result"); break;
       }
+      return std::nullopt;
     }
-
-    // Strategy 2: WARP D3D11 software device (Windows only, reliable on
-    // Hyper-V and locked sessions). Not available under Wine — Wine uses
-    // WineD3D which doesn't expose D3D_DRIVER_TYPE_WARP.
-    if (!is_wine_) {
-      auto warp_result = try_warp_capture(region);
-      if (warp_result) {
-        LOG_DEBUG("capture_screen: WARP OK");
-        return warp_result;
-      }
-    }
-
-    // Strategy 3: GDI BitBlt with timeout. This is the universal fallback
-    // that works in Xvfb (WineBot) and active Windows sessions. The timeout
-    // prevents indefinite hangs on locked/disconnected Windows sessions
-    // (common on Hyper-V VMs and RDP-disconnected desktops).
-    auto gdi_result = gdi_capture_with_timeout(region, 5000);
-    if (gdi_result) {
-      LOG_DEBUG("capture_screen: GDI OK");
-      return gdi_result;
-    }
-
-    LOG_ERROR("capture_screen: all strategies failed");
-    return std::nullopt;
+    // Non-daemon/test embedders retain the explicitly non-isolated worker.
+    auto receipt = capture_worker_.run([region, dxgi, wine] {
+      return capture_provider(region, dxgi, wine);
+    }, std::chrono::milliseconds(5000));
+    if (receipt.status == CaptureWait::TimedOut)
+      LOG_WARN("capture_screen: caller budget expired; provider remains owned until completion");
+    else if (receipt.status == CaptureWait::Busy)
+      LOG_DEBUG("capture_screen: previous capture still owns worker");
+    else if (receipt.status == CaptureWait::Unavailable)
+      LOG_ERROR("capture_screen: worker unavailable");
+    else if (!receipt.result)
+      LOG_WARN("capture_screen: all attempted strategies failed");
+    return std::move(receipt.result);
   }
 
   std::optional<FileInfo> Win32Backend::get_file_info(const std::string& path)
@@ -1359,15 +1309,12 @@ namespace wininspect {
 
   bool Win32Backend::clipboard_write(const std::string& text)
   {
+    std::wstring wtext;
+    if (!detail::utf8_to_utf16(text, wtext))
+      return false;
     if (!OpenClipboard(NULL))
       return false;
     EmptyClipboard();
-    int len = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, NULL, 0);
-    std::wstring wtext;
-    if (len > 0) {
-      wtext.resize(len - 1);
-      MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wtext.data(), len);
-    }
 
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (wtext.size() + 1) * sizeof(wchar_t));
     bool success = false;
@@ -1650,25 +1597,34 @@ namespace wininspect {
 
   bool Win32Backend::poll_local_input()
   {
-    // Poll for local human input using GetAsyncKeyState and cursor tracking.
-    // This is called periodically from the daemon's health tick cycle.
-    // Simpler and more portable than global hooks (works on Wine, no admin needed).
-
+    // Conservative ACTIVITY signal only, not a physical-human provenance proof.
+    // GetAsyncKeyState's high bit means currently down; injected key events
+    // may be visible here. Cursor motion can also originate from SendInput.
+    // A trusted physical-input detector needs injected-event discrimination
+    // and reliable readiness/heartbeat qualification for Windows and Wine.
     bool detected = false;
-
-    // Check recent key state for any key press (high bit indicates "was pressed")
     for (int vk = 0x01; vk <= 0xFE; ++vk) {
-      SHORT state = GetAsyncKeyState(vk);
-      if (state & 0x8000) {  // Most significant bit = currently pressed
+      const SHORT state = GetAsyncKeyState(vk);
+      if (state & 0x8000) {
         detected = true;
         break;
       }
     }
 
-    // Track cursor position changes (mouse movement that didn't come from SendInput)
-    POINT pt;
-    GetCursorPos(&pt);
-    if (last_cursor_x_ != pt.x || last_cursor_y_ != pt.y) {
+    POINT pt = {};
+    if (!GetCursorPos(&pt)) {
+      // Unknown observation is not permission for automation. Conservatively
+      // report activity to the existing revocation consumer.
+      return true;
+    }
+    if (!cursor_sample_valid_) {
+      // The previous (0,0) default caused an immediate false takeover
+      // whenever the pointer initially happened to be elsewhere.
+      last_cursor_x_ = pt.x;
+      last_cursor_y_ = pt.y;
+      cursor_sample_valid_ = true;
+    }
+    else if (last_cursor_x_ != pt.x || last_cursor_y_ != pt.y) {
       detected = true;
       last_cursor_x_ = pt.x;
       last_cursor_y_ = pt.y;
@@ -1868,11 +1824,8 @@ namespace wininspect {
   bool Win32Backend::send_text(const std::string& text)
   {
     std::wstring wtext;
-    int len = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, NULL, 0);
-    if (len > 0) {
-      wtext.resize(len - 1);
-      MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wtext.data(), len);
-    }
+    if (!detail::utf8_to_utf16(text, wtext))
+      return false;
 
     if (wtext.empty())
       return true;
@@ -2013,98 +1966,217 @@ namespace wininspect {
 
   // Hoisted true-condition — allocated once at the top level and passed
   // through the recursion to avoid per-node COM allocation overhead.
-  static void walk_uia_tree(IUIAutomation* pAutomation, IUIAutomationElement* pRoot,
-                            IUIAutomationCondition* pTrueCondition,
-                            std::vector<UIElementInfo>& results, int depth, int max_depth)
+  // A partial UIA tree cannot authorize a unique selector action.
+  // Distinguish empty (valid) from provider failure, truncation or deep trees.
+  static bool walk_uia_tree(IUIAutomation* automation, IUIAutomationElement* root,
+                            IUIAutomationCondition* condition,
+                            std::vector<UIElementInfo>& results, int depth,
+                            int max_depth, int& visited)
   {
-    if (depth > max_depth)
-      return;
-
-    ComPtr<IUIAutomationElementArray> pChildren;
-    pRoot->FindAll(TreeScope_Children, pTrueCondition, &pChildren);
-
-    if (pChildren) {
-      int length = 0;
-      pChildren->get_Length(&length);
-      for (int i = 0; i < length; i++) {
-        ComPtr<IUIAutomationElement> pNode;
-        if (SUCCEEDED(pChildren->GetElement(i, &pNode)) && pNode) {
-          UIElementInfo info = get_element_info(pNode);
-          walk_uia_tree(pAutomation, pNode, pTrueCondition, info.children, depth + 1, max_depth);
-          results.push_back(info);
-        }
-      }
+    constexpr int kMaxUiNodes = 5000;
+    if (depth > max_depth || visited >= kMaxUiNodes)
+      return false;
+    ComPtr<IUIAutomationElementArray> children;
+    if (FAILED(root->FindAll(TreeScope_Children, condition, &children)) || !children)
+      return false;
+    int length = 0;
+    if (FAILED(children->get_Length(&length)) || length < 0 ||
+        length > kMaxUiNodes - visited)
+      return false;
+    for (int index = 0; index < length; ++index) {
+      ComPtr<IUIAutomationElement> node;
+      if (FAILED(children->GetElement(index, &node)) || !node)
+        return false;
+      ++visited;
+      UIElementInfo info = get_element_info(node);
+      if (!walk_uia_tree(automation, node, condition, info.children,
+                         depth + 1, max_depth, visited))
+        return false;
+      results.push_back(info);
     }
+    return true;
   }
 
-  std::vector<UIElementInfo> Win32Backend::inspect_ui_elements(hwnd_u64 parent)
+  static uia::TargetStamp read_uia_target_stamp(HWND hwnd);
+  static std::string uia_target_epoch(const uia::TargetStamp& stamp);
+
+  UIInspectResult Win32Backend::inspect_ui_elements(hwnd_u64 parent)
   {
-    std::vector<UIElementInfo> results;
-    ComPtr<IUIAutomation> pAutomation;
-    HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER,
-                                  IID_IUIAutomation, (void**)&pAutomation);
-    if (FAILED(hr)) {
-      return results;
-    }
+    const HWND hwnd = from_u64(parent);
+    const auto first = read_uia_target_stamp(hwnd);
+    if (uia_target_epoch(first).empty())
+      return {};
 
-    ComPtr<IUIAutomationElement> pRoot;
-    HWND hParent = from_u64(parent);
-    if (IsWindow(hParent)) {
-      hr = pAutomation->ElementFromHandle(hParent, &pRoot);
-    }
+    ComPtr<IUIAutomation> automation;
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER,
+                                IID_IUIAutomation, (void**)&automation)) || !automation)
+      return {};
 
-    if (SUCCEEDED(hr) && pRoot) {
-      ComPtr<IUIAutomationCondition> pTrueCondition;
-      pAutomation->CreateTrueCondition(&pTrueCondition);
-      if (pTrueCondition) {
-        walk_uia_tree(pAutomation, pRoot, pTrueCondition, results, 0, uia_depth_);
-      }
-    }
+    ComPtr<IUIAutomationElement> root;
+    if (!uia::same_live_target(first, read_uia_target_stamp(hwnd)) ||
+        FAILED(automation->ElementFromHandle(hwnd, &root)) || !root)
+      return {};
 
-    return results;
+    ComPtr<IUIAutomationCondition> condition;
+    if (FAILED(automation->CreateTrueCondition(&condition)) || !condition)
+      return {};
+
+    UIInspectResult observed;
+    int visited = 0;
+    if (!walk_uia_tree(automation, root, condition, observed.elements,
+                       0, uia_depth_, visited))
+      return {};
+    if (!uia::same_live_target(first, read_uia_target_stamp(hwnd)))
+      return {};
+    observed.target_epoch = uia_target_epoch(first);
+    observed.available = true;
+    return observed;
   }
 
-  bool Win32Backend::invoke_ui_element(hwnd_u64 hwnd, const std::string& automation_id)
+  // Keep UIA identity comparison scoped to a single call: HWND/PID can be
+  // recycled while an out-of-process accessibility provider is responding.
+  // This is a safety check, not a persistent object identity or caller lease.
+  static uia::TargetStamp read_uia_target_stamp(HWND hwnd)
   {
+    if (!IsWindow(hwnd))
+      return {};
+    DWORD pid = 0;
+    const DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
+    if (!tid || !pid)
+      return {};
+    SafeHandle process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process.is_valid())
+      return {};
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes((HANDLE)process, &created, &exited, &kernel, &user))
+      return {};
+    DWORD session = 0;
+    if (!ProcessIdToSessionId(pid, &session))
+      return {};
+    uia::TargetStamp s;
+    s.hwnd = reinterpret_cast<std::uintptr_t>(hwnd);
+    s.process_id = pid;
+    s.thread_id = tid;
+    s.session_id = session;
+    s.process_creation_ticks = (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) |
+                               created.dwLowDateTime;
+    return s;
+  }
+
+  static std::string uia_target_epoch(const uia::TargetStamp& stamp)
+  {
+    if (!stamp.hwnd || !stamp.process_id || !stamp.thread_id ||
+        !stamp.process_creation_ticks)
+      return {};
+    return "v1:" + std::to_string(stamp.hwnd) + ":" +
+           std::to_string(stamp.process_id) + ":" +
+           std::to_string(stamp.thread_id) + ":" +
+           std::to_string(stamp.session_id) + ":" +
+           std::to_string(stamp.process_creation_ticks);
+  }
+
+  UIInvokeResult Win32Backend::invoke_ui_element(
+      hwnd_u64 hwnd, const std::string& automation_id,
+      const std::string& expected_target_epoch)
+  {
+    const HWND hParent = from_u64(hwnd);
+    const auto initial_stamp = read_uia_target_stamp(hParent);
+    if (!initial_stamp.process_id || !initial_stamp.process_creation_ticks)
+      return {UIInvokeStatus::TargetUnavailable};
+    if (expected_target_epoch != uia_target_epoch(initial_stamp))
+      return {UIInvokeStatus::StaleTarget};
+
     ComPtr<IUIAutomation> pAutomation;
     HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER,
                                   IID_IUIAutomation, (void**)&pAutomation);
     if (FAILED(hr))
-      return false;
+      return {UIInvokeStatus::ProviderError};
 
     bool success = false;
+    UIInvokeStatus failure = UIInvokeStatus::ProviderError;
     ComPtr<IUIAutomationElement> pRoot;
-    HWND hParent = from_u64(hwnd);
-    if (IsWindow(hParent)) {
+    if (IsWindow(hParent) &&
+        uia::same_live_target(initial_stamp, read_uia_target_stamp(hParent))) {
       hr = pAutomation->ElementFromHandle(hParent, &pRoot);
     }
 
     if (SUCCEEDED(hr) && pRoot) {
-      VARIANT varProp;
+      // AutomationId is UTF-8 on the RPC wire. Byte-widening breaks non-ASCII
+      // selectors and can inadvertently target a different control.
+      if (automation_id.empty() || automation_id.find('\0') != std::string::npos ||
+          automation_id.size() > static_cast<std::size_t>(INT_MAX))
+        return {UIInvokeStatus::InvalidSelector};
+      const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                        automation_id.data(),
+                                        static_cast<int>(automation_id.size()), nullptr, 0);
+      if (n <= 0)
+        return {UIInvokeStatus::InvalidSelector};
+      std::wstring wid(static_cast<std::size_t>(n), L'\0');
+      if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, automation_id.data(),
+                              static_cast<int>(automation_id.size()), wid.data(), n) != n)
+        return {UIInvokeStatus::InvalidSelector};
+
+      VARIANT varProp = {};
       varProp.vt = VT_BSTR;
-      std::wstring wid = std::wstring(automation_id.begin(), automation_id.end());
-      varProp.bstrVal = SysAllocString(wid.c_str());
+      varProp.bstrVal = SysAllocStringLen(wid.data(), static_cast<UINT>(wid.size()));
+      if (!varProp.bstrVal)
+        return {UIInvokeStatus::ProviderError};
 
       ComPtr<IUIAutomationCondition> pCondition;
-      pAutomation->CreatePropertyCondition(UIA_AutomationIdPropertyId, varProp, &pCondition);
-      ComPtr<IUIAutomationElement> pTarget;
-      if (pCondition) {
-        pRoot->FindFirst(TreeScope_Subtree, pCondition, &pTarget);
-      }
+      const HRESULT cond_hr =
+          pAutomation->CreatePropertyCondition(UIA_AutomationIdPropertyId, varProp, &pCondition);
       VariantClear(&varProp);
 
-      if (pTarget) {
-        ComPtr<IUIAutomationInvokePattern> pInvoke;
-        if (SUCCEEDED(pTarget->GetCurrentPattern(UIA_InvokePatternId, (IUnknown**)&pInvoke)) &&
-            pInvoke) {
-          if (SUCCEEDED(pInvoke->Invoke())) {
-            success = true;
+      // Never let FindFirst select an arbitrary sibling with a duplicate ID.
+      // Search within the observed HWND tree and require an exact unique match.
+      ComPtr<IUIAutomationElement> pTarget;
+      if (SUCCEEDED(cond_hr) && pCondition) {
+        ComPtr<IUIAutomationElementArray> matches;
+        if (SUCCEEDED(pRoot->FindAll(TreeScope_Subtree, pCondition, &matches)) && matches) {
+          int count = 0;
+          if (SUCCEEDED(matches->get_Length(&count))) {
+            if (count == 0)
+              failure = UIInvokeStatus::NotFound;
+            else if (count > 1)
+              failure = UIInvokeStatus::Ambiguous;
+            else
+              matches->GetElement(0, &pTarget);
           }
+        }
+      }
+
+      if (pTarget &&
+          uia::same_live_target(initial_stamp, read_uia_target_stamp(hParent))) {
+        ComPtr<IUIAutomationInvokePattern> pInvoke;
+        const HRESULT pattern_hr =
+            pTarget->GetCurrentPattern(UIA_InvokePatternId, (IUnknown**)&pInvoke);
+        // UIA_E_NOTSUPPORTED (UIAutomationCoreApi.h): absent InvokePattern,
+        // distinct from transport/COM provider errors.
+        if (pattern_hr == static_cast<HRESULT>(0x80040204UL) ||
+            (SUCCEEDED(pattern_hr) && !pInvoke))
+          failure = UIInvokeStatus::UnsupportedPattern;
+        if (SUCCEEDED(pattern_hr) && pInvoke) {
+          // COM provider negotiation can block or reenter; revalidate
+          // immediately before touching the provider's action interface.
+          if (!uia::same_live_target(initial_stamp, read_uia_target_stamp(hParent)))
+            return {UIInvokeStatus::StaleTarget};
+          // Once Invoke is entered, a failed HRESULT or changed owner no
+          // longer proves that nothing happened. Do not invite blind retries.
+          const HRESULT invoke_hr = pInvoke->Invoke();
+          if (!uia::same_live_target(initial_stamp, read_uia_target_stamp(hParent)))
+            return {UIInvokeStatus::OutcomeUnknown};
+          if (SUCCEEDED(invoke_hr))
+            success = true;
+          else
+            failure = UIInvokeStatus::OutcomeUnknown;
         }
       }
     }
 
-    return success;
+    if (!success &&
+        !uia::same_live_target(initial_stamp, read_uia_target_stamp(hParent)))
+      return {UIInvokeStatus::StaleTarget};
+    return {success ? UIInvokeStatus::Invoked : failure};
   }
 
   static std::vector<hwnd_u64> sorted(std::vector<hwnd_u64> v)
@@ -2386,10 +2458,10 @@ namespace wininspect {
   {
     return false;
   }
-  std::vector<UIElementInfo> Win32Backend::inspect_ui_elements(hwnd_u64)
-  {
-    return {};
-  }
+  UIInspectResult Win32Backend::inspect_ui_elements(hwnd_u64) { return {}; }
+  UIInvokeResult Win32Backend::invoke_ui_element(
+      hwnd_u64, const std::string&, const std::string&)
+  { return {UIInvokeStatus::TargetUnavailable}; }
 
   std::vector<Event> Win32Backend::poll_events(const Snapshot&, const Snapshot&)
   {

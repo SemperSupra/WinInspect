@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Mark E. DeYoung
 
 #include "wininspect/network_config.hpp"
+#include <optional>
 
 namespace wininspectd {
 
@@ -12,6 +13,12 @@ namespace wininspectd {
   /// Whether unauthenticated TCP may bind this address under the explicit policy.
   bool is_unauthenticated_tcp_bind_allowed(const std::string& address,
                                            bool allow_nonloopback);
+
+  /// Current mTLS TCP listener supports one explicit IPv4 bind address.
+  /// Choose it from the shared NetworkConfig rather than binding INADDR_ANY.
+  /// Returns nullopt on missing, ambiguous, malformed or IPv6-only settings;
+  /// never widens a loopback bind to a wildcard.
+  std::optional<std::string> select_mtls_ipv4_bind(const wininspect::NetworkConfig& cfg);
 
   /// Parse CLI flags and merge them over a loaded NetworkConfig.
   /// Flags that are not set leave the config value unchanged (from file).

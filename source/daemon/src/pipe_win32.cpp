@@ -43,6 +43,9 @@ namespace wininspectd {
     std::uint32_t len = 0;
     if (!read_all(h, &len, sizeof(len)))
       return false;
+    // Reject an untrusted length before allocating a message buffer.
+    if (!valid_pipe_message_size(len))
+      return false;
     std::string s;
     s.resize(len);
     if (!read_all(h, s.data(), len))
@@ -54,7 +57,9 @@ namespace wininspectd {
   bool pipe_write_message(void* hPipeV, const std::string& json)
   {
     HANDLE h = (HANDLE)hPipeV;
-    std::uint32_t len = (std::uint32_t)json.size();
+    if (!valid_pipe_message_size(json.size()))
+      return false;
+    std::uint32_t len = static_cast<std::uint32_t>(json.size());
     if (!write_all(h, &len, sizeof(len)))
       return false;
     return write_all(h, json.data(), len);

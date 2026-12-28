@@ -5,9 +5,14 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "io_deadline.hpp"
 
 #ifdef _WIN32
 #include <winsock2.h>
+#else
+// The public WebSocket interface uses Winsock's SOCKET spelling.
+// On POSIX the equivalent native socket descriptor is an int.
+using SOCKET = int;
 #endif
 
 namespace wininspect {
@@ -39,7 +44,8 @@ namespace wininspect {
   bool ws_send_frame(SOCKET s, WsOpcode opcode, const std::string& payload);
 
   /// Receive a WebSocket frame from a socket. Returns the payload.
-  /// Sets opcode_out to the frame's opcode. Returns empty string on error.
+  /// Sets opcode_out to the frame's opcode; on framing error or EOF sets Close
+  /// and returns empty. Caller must terminate this connection, never resynchronize.
   std::string ws_recv_frame(SOCKET s, WsOpcode& opcode_out);
 
   /// TLS-aware WebSocket send (uses TlsSession for I/O when non-null).
@@ -47,5 +53,11 @@ namespace wininspect {
 
   /// TLS-aware WebSocket receive (uses TlsSession for I/O when non-null).
   std::string ws_recv_frame(SOCKET s, WsOpcode& opcode_out, class TlsSession* tls);
+
+  // Web-owned nonblocking socket, absolute frame budget including every field.
+  bool ws_send_frame_until(SOCKET s, WsOpcode opcode, const std::string& payload,
+                           class TlsSession* tls, IoDeadline deadline);
+  std::string ws_recv_frame_until(SOCKET s, WsOpcode& opcode_out,
+                                  class TlsSession* tls, IoDeadline deadline);
 
 } // namespace wininspect

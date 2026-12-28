@@ -9,6 +9,224 @@
     {"$ref": "#/$defs/Event"}
   ],
   "$defs": {
+    "ProcessExecuteReceipt": {
+      "type": "object",
+      "description": "Bounded process.execute receipt. Existing text fields retain valid UTF-8; exact captured bytes are always in *_base64. completed concerns collection, not command semantic success.",
+      "required": [
+        "pid",
+        "stdout",
+        "stderr",
+        "exit_code",
+        "status",
+        "stdout_base64",
+        "stderr_base64",
+        "stdout_bytes",
+        "stderr_bytes",
+        "stdout_limit_bytes",
+        "stderr_limit_bytes",
+        "native_error",
+        "failure_stage",
+        "started",
+        "completed",
+        "timed_out",
+        "output_complete",
+        "stdout_truncated",
+        "stderr_truncated",
+        "cleanup_verified",
+        "exit_code_observed",
+        "stdout_text_valid",
+        "stderr_text_valid"
+      ],
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "stdout": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "stderr": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "exit_code": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "status": {
+          "enum": [
+            "launch_failed",
+            "completed",
+            "timed_out",
+            "output_limit",
+            "observation_failed"
+          ]
+        },
+        "stdout_base64": {
+          "type": "string",
+          "maxLength": 87384
+        },
+        "stderr_base64": {
+          "type": "string",
+          "maxLength": 87384
+        },
+        "stdout_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "stderr_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "stdout_limit_bytes": {
+          "const": 65536
+        },
+        "stderr_limit_bytes": {
+          "const": 65536
+        },
+        "native_error": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "failure_stage": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "started": {
+          "type": "boolean"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "output_complete": {
+          "type": "boolean"
+        },
+        "stdout_truncated": {
+          "type": "boolean"
+        },
+        "stderr_truncated": {
+          "type": "boolean"
+        },
+        "cleanup_verified": {
+          "type": "boolean"
+        },
+        "exit_code_observed": {
+          "type": "boolean"
+        },
+        "stdout_text_valid": {
+          "type": "boolean"
+        },
+        "stderr_text_valid": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "completed": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              },
+              "started": {
+                "const": true
+              },
+              "output_complete": {
+                "const": true
+              },
+              "cleanup_verified": {
+                "const": true
+              },
+              "exit_code_observed": {
+                "const": true
+              },
+              "timed_out": {
+                "const": false
+              },
+              "stdout_truncated": {
+                "const": false
+              },
+              "stderr_truncated": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "exit_code_observed": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "exit_code": {
+                "const": -1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "timed_out": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "timed_out"
+              },
+              "completed": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "started": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pid": {
+                "const": 0
+              },
+              "completed": {
+                "const": false
+              },
+              "exit_code_observed": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Id": {"type":"string","minLength":1,"maxLength":64},
     "Hwnd": {"type":"string","pattern":"^0x[0-9A-Fa-f]{1,16}$"},
     "SnapshotId": {"type":"string","pattern":"^s-[A-Za-z0-9._-]{1,64}$"},
@@ -29,7 +247,8 @@
             "window.ensureForeground",
             "events.subscribe",
             "events.unsubscribe",
-            "events.poll"
+            "events.poll",
+            "process.execute"
           ]
         },
         "params": {"type":"object"}
@@ -48,7 +267,8 @@
           "required":["code","message"],
           "properties": {
             "code": {"type":"string"},
-            "message": {"type":"string"}
+            "message": {"type":"string"},
+            "data": {}
           },
           "additionalProperties": false
         }

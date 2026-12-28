@@ -6,8 +6,13 @@
 // Eliminates duplicated code between transports. Each transport handles
 // only framing/encryption; all protocol logic lives here.
 
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
+
 #include "server_state.hpp"
 #include "wininspect/core.hpp"
+#include "wininspect/pilot_policy.hpp"
 #include "wininspect/compress.hpp"
 #include "wininspect/logger.hpp"
 
@@ -15,10 +20,23 @@ using namespace wininspect;
 
 namespace wininspectd {
 
-  // Generate snapshot ID string from counter
-  inline std::string make_snap_id(std::uint64_t n)
+  // A failed admission never advances a subscription baseline.
+  inline void snapshot_limit_response(CoreResponse& resp)
   {
-    return "s-" + std::to_string(n);
+    resp.ok = false;
+    resp.result = json::Null{};
+    resp.error_code = "E_SNAPSHOT_LIMIT";
+    resp.error_message = "snapshot capacity unavailable; retry after outstanding requests finish";
+  }
+
+  inline void snapshot_missing_response(CoreResponse& resp, const ServerState& state,
+                                        const std::string& sid)
+  {
+    resp.ok = false;
+    resp.result = json::Null{};
+    const bool evicted = snapshot_id_was_issued(sid, state.snap_counter);
+    resp.error_code = evicted ? E_SNAPSHOT_EVICTED : "E_BAD_SNAPSHOT";
+    resp.error_message = evicted ? "snapshot was evicted" : "unknown snapshot_id";
   }
 
   // ── Helper: parameter extraction ────────────────────────────────────────────
@@ -59,15 +77,14 @@ namespace wininspectd {
 
     // Compress large plaintext responses (threshold: 1KB)
     // Encrypted path uses its own framing; compression skipped for encrypted.
-    if (!encrypted && compress_responses && raw_out.size() > 1024) {
+    if (!encrypted && compress_responses && raw_out.size() > 1024 &&
+        raw_out.size() <= wininspect::MAX_MESSAGE_SIZE) {
       std::vector<uint8_t> raw(raw_out.begin(), raw_out.end());
       auto compressed = wininspect::compress(raw);
-      if (!compressed.empty() && compressed.size() < raw.size()) {
-        // Compressed framing: [4B raw_size + compressed_data], with FRAME_COMPRESSED_FLAG
-        uint32_t clen = ((uint32_t)compressed.size() + 4) | wininspect::FRAME_COMPRESSED_FLAG;
-        raw_out.assign((const char*)&clen, 4);
-        uint32_t raw_size_net = htonl((uint32_t)raw.size());
-        raw_out.append((const char*)&raw_size_net, 4);
+      if (!compressed.empty() && compressed.size() + 4 < raw.size()) {
+        const auto header = wininspect::compressed_frame_header(
+            static_cast<uint32_t>(compressed.size()), static_cast<uint32_t>(raw.size()));
+        raw_out.assign(reinterpret_cast<const char*>(header.data()), header.size());
         raw_out.append((const char*)compressed.data(), compressed.size());
         was_compressed = true;
       }
@@ -91,7 +108,7 @@ namespace wininspectd {
   //   require_auth      — if true, require authentication
   //   auth_keys_data    — authorized public keys
   //   version_checked   — per-connection flag, set true after first version check
-  //   compress_responses — per-connection flag, set true if client accepts zlib
+  //   compress_responses — per-connection flag, set true if client opts in to the local codec
   //   resp              — output: the CoreResponse
   //   canonical         — output: whether client requested canonical format
   //   pin_guard         — output: manages snapshot pin lifetime
@@ -114,29 +131,30 @@ namespace wininspectd {
       auto req = parse_request_json(json_req);
       resp.id = req.id;
 
-      // ── Compression negotiation ──────────────────────────────────────────
-      auto it_enc = req.params.find("accept_encoding");
-      if (it_enc != req.params.end() && it_enc->second.is_str() &&
-          it_enc->second.as_str().find("zlib") != std::string::npos) {
-        compress_responses = true;
-      }
-
       // ── Protocol version check (once per connection) ─────────────────────
       if (!version_checked) {
+        const auto it_ver = req.params.find("protocol_version");
+        // v0.5 has an incompatible UIA wire shape. Require explicit
+        // first-message negotiation; never mark a rejected request checked.
+        if (it_ver == req.params.end() || !it_ver->second.is_str() ||
+            it_ver->second.as_str() != PROTOCOL_VERSION) {
+          resp.ok = false;
+          resp.error_code = "E_PROTOCOL_VERSION";
+          resp.error_message = std::string("expected protocol_version ") +
+                               std::string(PROTOCOL_VERSION);
+          close_connection = true;
+          return true;
+        }
         version_checked = true;
-        auto it_ver = req.params.find("protocol_version");
-        if (it_ver != req.params.end() && it_ver->second.is_str()) {
-          if (it_ver->second.as_str() != PROTOCOL_VERSION) {
-            resp.ok = false;
-            resp.error_code = "E_PROTOCOL_VERSION";
-            resp.error_message = std::string("expected ") + std::string(PROTOCOL_VERSION) +
-                                 ", got " + it_ver->second.as_str();
-            return true;
-          }
-        }
-        else {
-          LOG_DEBUG("Client did not send protocol_version — accepting legacy");
-        }
+      }
+
+      // Negotiate optional compression only on an accepted version.
+      // A version error is always a plain framed JSON diagnostic.
+      auto it_enc = req.params.find("accept_encoding");
+      const auto encoding = wininspect::compression_encoding();
+      if (!encoding.empty() && it_enc != req.params.end() && it_enc->second.is_str() &&
+          it_enc->second.as_str() == encoding) {
+        compress_responses = true;
       }
 
       // ── Auth check (pipe: already authed in handle_client) ───────────────
@@ -145,6 +163,17 @@ namespace wininspectd {
         resp.ok = false;
         resp.error_code = "E_UNAUTHORIZED";
         resp.error_message = "authentication required";
+        return true;
+      }
+
+      // Pilot policy must precede session restoration, subscriptions and control.
+      // The transport handshake is separate from application methods.
+      if (st->pilot_read_only &&
+          (!session.authenticated || !read_only || !no_clipboard ||
+           req.params.count("session_id") != 0 || !pilot_method_allowed(req.method))) {
+        resp.ok = false;
+        resp.error_code = "E_ACCESS_DENIED";
+        resp.error_message = "outside pilot scope";
         return true;
       }
 
@@ -178,9 +207,11 @@ namespace wininspectd {
         {
           auto snap = backend->capture_snapshot();
           std::lock_guard<std::mutex> lk(st->snapshots_mu);
-          sid = make_snap_id(st->snap_counter++);
-          st->snaps.emplace(sid, std::make_shared<Snapshot>(std::move(snap)));
-          st->lru_order.push_back(sid);
+          sid = retain_snapshot_locked(*st, std::make_shared<Snapshot>(std::move(snap)));
+          if (sid.empty()) {
+            snapshot_limit_response(resp);
+            return true;
+          }
           session.subscribed = true;
           session.last_snap_id = sid;
           if (!session.id.empty()) {
@@ -217,16 +248,40 @@ namespace wininspectd {
       // ── Control methods (shared via ServerState) ─────────────────────────
       if (st->control) {
         if (req.method == "control.take") {
-          auto who_s = rh_get_str(req.params, "controller").value_or("human");
-          auto who = wininspect::controller_type_from_str(who_s);
-          auto id = rh_get_str(req.params, "id").value_or("");
-          auto ok = st->control->take_control(who, id);
+          const auto who_s = rh_get_str(req.params, "controller").value_or("");
+          // An authenticated RPC session is not automatically authorized to
+          // claim local Human authority. Only a cryptographically verified,
+          // connection-bound principal may acquire an agent/script controller.
+          if (session.authority_principal.empty() ||
+              session.authority_origin != wininspectd::ControllerOrigin::MutualTls ||
+              session.authorized_controller_role.empty() ||
+              who_s != session.authorized_controller_role ||
+              (who_s != "agent" && who_s != "script")) {
+            resp.ok = false;
+            resp.error_code = "E_CONTROL_UNTRUSTED_PRINCIPAL";
+            resp.error_message = "trusted agent/script principal required";
+            return true;
+          }
+          const auto who = wininspect::controller_type_from_str(who_s);
+          // Never trust the JSON 'id' field for controller ownership.
+          // Capture the sensor watermark BEFORE the grant; an event delivered
+          // while acquisition is in progress must invalidate future input.
+          const bool observer_healthy =
+              st->physical_input && st->physical_input->healthy() &&
+              st->physical_input->physical_events() ==
+                  st->physical_input->processed_events();
+          const auto observer_epoch = st->physical_input
+              ? st->physical_input->physical_events() : std::uint64_t{0};
+          const auto ok = st->control->take_control_mtls(who, session.authority_principal);
           if (!ok) {
             resp.ok = false;
             resp.error_code = "E_CONTROL_DENIED";
             resp.error_message = "cannot take control";
             return true;
           }
+          // These are per-connection values, never supplied by the client.
+          session.input_observer_armed_at_take = observer_healthy;
+          session.input_observer_epoch = observer_epoch;
           json::Object o;
           o["controller"] = who_s;
           o["ok"] = ok;
@@ -235,10 +290,29 @@ namespace wininspectd {
           return true;
         }
         if (req.method == "control.release") {
-          auto who_s = rh_get_str(req.params, "controller").value_or("human");
-          auto who = wininspect::controller_type_from_str(who_s);
-          auto id = rh_get_str(req.params, "id").value_or("");
-          (void)st->control->release_control(who, id);
+          const auto who_s = rh_get_str(req.params, "controller").value_or("");
+          if (session.authority_principal.empty() ||
+              session.authority_origin != wininspectd::ControllerOrigin::MutualTls ||
+              session.authorized_controller_role.empty() ||
+              who_s != session.authorized_controller_role ||
+              (who_s != "agent" && who_s != "script")) {
+            resp.ok = false;
+            resp.error_code = "E_CONTROL_UNTRUSTED_PRINCIPAL";
+            resp.error_message = "trusted agent/script principal required";
+            return true;
+          }
+          const auto who = wininspect::controller_type_from_str(who_s);
+          // A fabricated or empty 'id' cannot release another controller.
+          const bool released =
+              st->control->release_control_mtls(who, session.authority_principal);
+          if (!released) {
+            resp.ok = false;
+            resp.error_code = "E_CONTROL_DENIED";
+            resp.error_message = "controller is owned by another principal";
+            return true;
+          }
+          session.input_observer_armed_at_take = false;
+          session.input_observer_epoch = 0;
           json::Object o;
           o["ok"] = true;
           resp.ok = true;
@@ -246,18 +320,29 @@ namespace wininspectd {
           return true;
         }
         if (req.method == "control.status") {
+          auto status = st->control->get_status();
+          const bool pumping = st->physical_input &&
+              st->physical_input->healthy();
+          const bool pending = st->physical_input &&
+              st->physical_input->physical_events() !=
+                  st->physical_input->processed_events();
+          // Status is diagnostic only; a heartbeat does not prove Windows
+          // low-level hooks were not silently removed by the OS.
+          status["physical_hooks_pumping"] = pumping;
+          status["physical_event_pending"] = pending;
+          status["connection_observer_armed"] =
+              session.input_observer_armed_at_take;
           resp.ok = true;
-          resp.result = st->control->get_status();
+          resp.result = status;
           return true;
         }
         if (req.method == "control.setMode") {
-          auto mode = rh_get_str(req.params, "mode").value_or("hybrid");
-          st->control->set_operation_mode(mode);
-          json::Object o;
-          o["mode"] = mode;
-          o["ok"] = true;
-          resp.ok = true;
-          resp.result = o;
+          // The verified agent/script key is not an operator/admin credential.
+          // Until an authenticated operator role exists, remote mode changes
+          // must fail closed rather than letting a caller disable human policy.
+          resp.ok = false;
+          resp.error_code = "E_CONTROL_OPERATOR_REQUIRED";
+          resp.error_message = "operator authorization unavailable";
           return true;
         }
         if (req.method == "control.auditLog") {
@@ -309,30 +394,48 @@ namespace wininspectd {
       if (itc != req.params.end() && itc->second.is_bool())
         canonical = itc->second.as_bool();
 
+      // ── Native Observer RPC — no legacy snapshot acquisition ─────────────
+      // Authentication, protocol negotiation, allow/deny and canonical mode
+      // have already been enforced above. These methods consume only the
+      // process-owned read-only event ring; they must NOT capture HWND state,
+      // create pinned snapshots, or conflate a stream with desktop control.
+      if (st->pilot_read_only && (req.method == "daemon.health" ||
+          req.method == "daemon.identity" || req.method == "daemon.capabilities")) {
+        const Snapshot empty;
+        resp = core.handle(req, empty);
+        return true;
+      }
+      if (req.method == "observer.capabilities" || req.method == "observer.open" ||
+          req.method == "observer.poll") {
+        const Snapshot empty;
+        resp = core.handle(req, empty);
+        return true;
+      }
+
       // ── snapshot.capture ─────────────────────────────────────────────────
       if (req.method == "snapshot.capture") {
+        const auto scope = req.params.find("scoped");
+        if (scope != req.params.end() && !scope->second.is_bool())
+          throw std::runtime_error("scoped must be boolean");
+        const bool scoped = scope != req.params.end() && scope->second.as_bool();
+        if (scoped && !valid_snapshot_epoch(st->snapshot_epoch)) {
+          resp.ok = false;
+          resp.error_code = "E_SNAPSHOT_SCOPE";
+          resp.error_message = "daemon lifetime scope unavailable";
+          return true;
+        }
         auto s = backend->capture_snapshot();
         std::string sid;
         {
           std::lock_guard<std::mutex> lk(st->snapshots_mu);
-          sid = make_snap_id(st->snap_counter++);
-          st->snaps.emplace(sid, std::make_shared<Snapshot>(std::move(s)));
-          st->lru_order.push_back(sid);
-          while (st->lru_order.size() > st->max_snapshots) {
-            std::string oldest = st->lru_order.front();
-            if (st->pinned_counts[oldest] > 0) {
-              st->lru_order.pop_front();
-              st->lru_order.push_back(oldest);
-              continue;
-            }
-            st->lru_order.pop_front();
-            st->snaps.erase(oldest);
-            st->pinned_counts.erase(oldest);
-            st->evicted_snaps.insert(oldest);
+          sid = retain_snapshot_locked(*st, std::make_shared<Snapshot>(std::move(s)));
+          if (sid.empty()) {
+            snapshot_limit_response(resp);
+            return true;
           }
         }
         json::Object o;
-        o["snapshot_id"] = sid;
+        o["snapshot_id"] = scoped ? scoped_snapshot_reference(st->snapshot_epoch, sid) : sid;
         resp.ok = true;
         resp.result = o;
         return true;
@@ -344,12 +447,18 @@ namespace wininspectd {
       Snapshot old_storage;
 
       auto its = req.params.find("snapshot_id");
-      if (its != req.params.end() && its->second.is_str()) {
-        std::string sid = its->second.as_str();
-        std::lock_guard<std::mutex> lk(st->snapshots_mu);
-        auto it = st->snaps.find(sid);
-        if (it == st->snaps.end()) {
-          if (st->evicted_snaps.count(sid)) {
+      if (its != req.params.end()) {
+        if (!its->second.is_str()) throw std::runtime_error("snapshot_id must be string");
+        const auto sid = resolve_snapshot_reference(its->second.as_str(), st->snapshot_epoch);
+        if (sid.empty()) {
+          resp.ok = false;
+          resp.error_code = "E_BAD_SNAPSHOT";
+          resp.error_message = "snapshot reference invalid for this daemon lifetime";
+          return true;
+        }
+        const auto lookup = pin_guard.lookup_and_pin(*st, sid);
+        if (!lookup.snapshot) {
+          if (lookup.evicted) {
             resp.ok = false;
             resp.error_code = E_SNAPSHOT_EVICTED;
             resp.error_message = "snapshot was evicted";
@@ -361,10 +470,7 @@ namespace wininspectd {
           }
           return true;
         }
-        snap = it->second;
-        pin_guard.reset(st, sid);
-        st->lru_order.remove(sid);
-        st->lru_order.push_back(sid);
+        snap = lookup.snapshot;
       }
       else {
         snap = std::make_shared<Snapshot>(backend->capture_snapshot());
@@ -372,22 +478,33 @@ namespace wininspectd {
 
       // Old snapshot for diff-based methods
       auto itos = req.params.find("old_snapshot_id");
-      if (itos != req.params.end() && itos->second.is_str()) {
-        std::string osid = itos->second.as_str();
+      if (itos != req.params.end()) {
+        if (!itos->second.is_str()) throw std::runtime_error("old_snapshot_id must be string");
+        const auto osid = resolve_snapshot_reference(itos->second.as_str(), st->snapshot_epoch);
+        if (osid.empty()) {
+          resp.ok = false;
+          resp.error_code = "E_BAD_SNAPSHOT";
+          resp.error_message = "old snapshot reference invalid for this daemon lifetime";
+          return true;
+        }
         std::lock_guard<std::mutex> lk(st->snapshots_mu);
         auto it = st->snaps.find(osid);
-        if (it != st->snaps.end()) {
-          old_storage = *it->second;
-          old_ptr = &old_storage;
+        if (it == st->snaps.end()) {
+          snapshot_missing_response(resp, *st, osid);
+          return true;
         }
+        old_storage = *it->second;
+        old_ptr = &old_storage;
       }
       else if (req.method == "events.poll" && !session.last_snap_id.empty()) {
         std::lock_guard<std::mutex> lk(st->snapshots_mu);
         auto it = st->snaps.find(session.last_snap_id);
-        if (it != st->snaps.end()) {
-          old_storage = *it->second;
-          old_ptr = &old_storage;
+        if (it == st->snaps.end()) {
+          snapshot_missing_response(resp, *st, session.last_snap_id);
+          return true;
         }
+        old_storage = *it->second;
+        old_ptr = &old_storage;
       }
 
       // ── Dispatch ─────────────────────────────────────────────────────────
@@ -402,9 +519,11 @@ namespace wininspectd {
         std::string sid;
         {
           std::lock_guard<std::mutex> lk(st->snapshots_mu);
-          sid = make_snap_id(st->snap_counter++);
-          st->snaps.emplace(sid, std::make_shared<Snapshot>(std::move(fresh)));
-          st->lru_order.push_back(sid);
+          sid = retain_snapshot_locked(*st, std::make_shared<Snapshot>(std::move(fresh)));
+          if (sid.empty()) {
+            snapshot_limit_response(resp);
+            return true;
+          }
           session.last_snap_id = sid;
           if (!session.id.empty())
             st->sessions[session.id.val].last_snap_id = sid;

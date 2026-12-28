@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "tinyjson.hpp"
+#include "process_execution.hpp"
 
 namespace wininspect {
 
@@ -28,8 +29,8 @@ namespace wininspect {
     bool empty() const { return val.empty(); }
   };
 
-  inline constexpr std::string_view PROTOCOL_VERSION = "0.3.0";
-  inline constexpr std::string_view WININSPECT_VERSION = "v0.4.0";
+  inline constexpr std::string_view PROTOCOL_VERSION = "0.4.0";
+  inline constexpr std::string_view WININSPECT_VERSION = "v0.5.0";
 
   // ── Protocol and Resource Limits ──────────────────────────────────────────
   inline constexpr size_t MAX_MESSAGE_SIZE = 10 * 1024 * 1024; // max request/response payload
@@ -95,14 +96,6 @@ namespace wininspect {
     uint32_t pid{};
     std::string name;
     std::string path;
-  };
-
-  struct ProcessExecResult
-  {
-    uint32_t pid{};
-    std::string stdout_str;
-    std::string stderr_str;
-    int exit_code{};
   };
 
   struct FileInfo
@@ -221,6 +214,51 @@ namespace wininspect {
     bool enabled = false;
     bool visible = false;
     std::vector<UIElementInfo> children;
+  };
+
+  // v0.5 UIA transaction contract: observation yields a target epoch,
+  // action must present that exact epoch and receives an explicit outcome.
+  // Epoch is an identity precondition, never a credential or lease.
+  enum class UIInvokeStatus : std::uint8_t
+  {
+    Invoked,
+    TargetUnavailable,
+    StaleTarget,
+    InvalidSelector,
+    NotFound,
+    Ambiguous,
+    UnsupportedPattern,
+    OutcomeUnknown,
+    ProviderError
+  };
+
+  [[nodiscard]] constexpr const char* ui_invoke_status_name(UIInvokeStatus status)
+  {
+    switch (status) {
+    case UIInvokeStatus::Invoked: return "INVOKED";
+    case UIInvokeStatus::TargetUnavailable: return "TARGET_UNAVAILABLE";
+    case UIInvokeStatus::StaleTarget: return "STALE_TARGET";
+    case UIInvokeStatus::InvalidSelector: return "INVALID_SELECTOR";
+    case UIInvokeStatus::NotFound: return "NOT_FOUND";
+    case UIInvokeStatus::Ambiguous: return "AMBIGUOUS";
+    case UIInvokeStatus::UnsupportedPattern: return "UNSUPPORTED_PATTERN";
+    case UIInvokeStatus::OutcomeUnknown: return "OUTCOME_UNKNOWN";
+    case UIInvokeStatus::ProviderError: return "PROVIDER_ERROR";
+    }
+    return "PROVIDER_ERROR";
+  }
+
+  struct UIInspectResult
+  {
+    std::string target_epoch;
+    std::vector<UIElementInfo> elements;
+    // A failed observation never returns a target_epoch valid for action.
+    bool available = false;
+  };
+
+  struct UIInvokeResult
+  {
+    UIInvokeStatus status = UIInvokeStatus::ProviderError;
   };
 
   // ── Control State ───────────────────────────────────────────────────

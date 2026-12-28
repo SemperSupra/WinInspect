@@ -50,7 +50,11 @@ cp "$ROOT/LICENSE" "$STAGE_DIR/App/WinInspect/"
 
 # Update version in appinfo.ini
 sed -i "s/^DisplayVersion=.*/DisplayVersion=$VERSION/" "$STAGE_DIR/App/AppInfo/appinfo.ini"
-sed -i "s/^PackageVersion=.*/PackageVersion=${VERSION}.0/" "$STAGE_DIR/App/AppInfo/appinfo.ini"
+# PortableApps requires a four-component numeric package version.
+PACKAGE_VERSION="${VERSION#v}"
+if [[ $PACKAGE_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  sed -i "s/^PackageVersion=.*/PackageVersion=${PACKAGE_VERSION}.0/" "$STAGE_DIR/App/AppInfo/appinfo.ini"
+fi
 
 # 4. Always produce a portable ZIP
 echo "[3/6] Creating portable ZIP..."
@@ -68,6 +72,11 @@ fi
 echo "  $ZIP_OUT"
 sha256sum "$ZIP_OUT" > "$ZIP_OUT.sha256"
 echo "  SHA256: $(cat $ZIP_OUT.sha256)"
+
+# Published ZIP-only builds stop before optional PortableApps tooling.
+if [[ ${WININSPECT_PORTABLE_ZIP_ONLY:-0} == 1 ]]; then
+  exit 0
+fi
 
 # 5. Download and extract launcher binary
 echo "[4/6] Setting up PortableApps.com Launcher..."

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Mark E. DeYoung
 //
 // Theme engine for WinInspect GUI — Light, Dark, and System modes.
-// Compatible with Windows 10/11 and Wine 10/11/12.
+// Targets Windows 10/11 and Wine 11+; each platform requires qualification.
 // - System mode reads AppsUseLightTheme from registry
 // - Wine fallback: Light theme (registry key may not exist)
 // - Dynamic switching on WM_SETTINGCHANGE
@@ -46,13 +46,13 @@ inline ThemeColors make_light_theme()
     RGB(0xf5, 0xf6, 0xf8),  // surfaceAlt
     RGB(0xe0, 0xe3, 0xe8),  // border
     RGB(0x1a, 0x1a, 0x2e),  // text
-    RGB(0x88, 0x88, 0x88),  // textDim
+    RGB(0x59, 0x59, 0x59),  // textDim
     RGB(0x15, 0x65, 0xc0),  // accent
     RGB(0x19, 0x76, 0xd2),  // accentHover
     RGB(0xe3, 0xf2, 0xfd),  // highlight
     RGB(0x2e, 0x7d, 0x32),  // success
     RGB(0xc6, 0x28, 0x28),  // error
-    RGB(0xe6, 0x51, 0x00),  // warning
+    RGB(0x9a, 0x34, 0x00),  // warning
   };
 }
 
@@ -64,12 +64,12 @@ inline ThemeColors make_dark_theme()
     RGB(0x23, 0x27, 0x30),  // surfaceAlt
     RGB(0x2a, 0x2d, 0x35),  // border
     RGB(0xe0, 0xe0, 0xe0),  // text
-    RGB(0x88, 0x88, 0x88),  // textDim
-    RGB(0x15, 0x65, 0xc0),  // accent
-    RGB(0x19, 0x76, 0xd2),  // accentHover
-    RGB(0x1e, 0x24, 0x30),  // highlight
+    RGB(0xb0, 0xb0, 0xb0),  // textDim
+    RGB(0x8b, 0xbf, 0xff),  // accent
+    RGB(0x34, 0x50, 0x73),  // accentHover
+    RGB(0x35, 0x45, 0x60),  // highlight
     RGB(0x4c, 0xaf, 0x50),  // success
-    RGB(0xe5, 0x39, 0x35),  // error
+    RGB(0xff, 0x80, 0x80),  // error
     RGB(0xfd, 0xd8, 0x35),  // warning
   };
 }
@@ -80,12 +80,16 @@ class ThemeManager
 {
 public:
   ThemeManager();
+  ~ThemeManager();
+  ThemeManager(const ThemeManager&) = delete;
+  ThemeManager& operator=(const ThemeManager&) = delete;
 
   /// Get current effective colors (resolves System mode)
   const ThemeColors& colors() const { return current_; }
 
   /// Get/set mode
   ThemeMode mode() const { return mode_; }
+  bool high_contrast() const { return high_contrast_; }
   void set_mode(ThemeMode mode);
 
   /// Re-read registry and update if in System mode
@@ -106,6 +110,7 @@ public:
 
 private:
   ThemeMode mode_ = ThemeMode::System;
+  bool high_contrast_ = false;
   ThemeColors light_ = make_light_theme();
   ThemeColors dark_ = make_dark_theme();
   ThemeColors current_ = light_;

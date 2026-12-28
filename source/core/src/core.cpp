@@ -1,9 +1,15 @@
 #include "wininspect/base64.hpp"
+#include "wininspect/capture_layout.hpp"
+#include "wininspect/capture_bmp.hpp"
+#include "wininspect/process_execution_receipt.hpp"
 // SPDX-License-Identifier: PolyForm-NC-1.0.0
 // Copyright (c) 2026 Mark E. DeYoung
 
 #include "wininspect/core.hpp"
 #include <cctype>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
 #include <sstream>
 #include <chrono>
 #include <thread>
@@ -19,11 +25,23 @@ namespace wininspect {
     return oss.str();
   }
 
-  static json::Value make_error(const std::string& code, const std::string& msg)
+  std::string Color::to_hex() const
+  {
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X",
+                  static_cast<unsigned int>(r),
+                  static_cast<unsigned int>(g),
+                  static_cast<unsigned int>(b));
+    return buf;
+  }
+
+  static json::Value make_error(const std::string& code, const std::string& msg,
+                                const json::Value& data)
   {
     json::Object e;
     e["code"] = code;
     e["message"] = msg;
+    if (!data.is_null()) e["data"] = data;
     return e;
   }
 
@@ -35,7 +53,7 @@ namespace wininspect {
     if (ok)
       o["result"] = result;
     else
-      o["error"] = make_error(error_code, error_message);
+      o["error"] = make_error(error_code, error_message, error_data);
     if (!metrics.empty())
       o["metrics"] = metrics;
     return o;
@@ -275,13 +293,16 @@ namespace wininspect {
         {"credential.list", {false, true, nullptr}},
         {"credential.retrieve", {false, true, nullptr}},
         {"events.poll", {false, false, nullptr}},
+        {"observer.capabilities", {false, false, nullptr}},
+        {"observer.open", {false, false, nullptr}},
+        {"observer.poll", {false, false, nullptr}},
         {"session.terminate", {false, false, nullptr}},
         {"reg.read", {false, false, nullptr}},
 
-        // Desired-state methods (idempotent, non-destructive)
-        {"window.highlight", {false, false, "highlight"}},
-        {"window.ensureVisible", {false, false, nullptr}},
-        {"window.ensureForeground", {false, false, nullptr}},
+        // Desired-state desktop mutations (idempotent is not passive; read-only must deny)
+        {"window.highlight", {true, false, "highlight"}},
+        {"window.ensureVisible", {true, false, nullptr}},
+        {"window.ensureForeground", {true, false, nullptr}},
 
         // Mutation methods (blocked in read-only mode)
         {"window.setProperty", {true, false, nullptr}},
@@ -328,17 +349,33 @@ namespace wininspect {
       resp.id = req.id;
       if (!old)
         throw std::runtime_error("events.poll requires two snapshots");
-      auto wait_ms = get_num(req.params, "wait_ms").value_or(0);
-      auto interval_ms = get_num(req.params, "interval_ms").value_or(100);
-      auto start = std::chrono::steady_clock::now();
+
+      // Bounded *snapshot diff* fallback, not the portable WinEvent observer.
+      // It can miss transient windows and does not offer a resumable cursor.
+      const double wait_value = get_num(req.params, "wait_ms").value_or(0);
+      const double interval_value = get_num(req.params, "interval_ms").value_or(100);
+      if (!std::isfinite(wait_value) || !std::isfinite(interval_value) ||
+          wait_value < 0 || wait_value > 30000 || std::trunc(wait_value) != wait_value ||
+          interval_value < 10 || interval_value > 1000 ||
+          std::trunc(interval_value) != interval_value) {
+        resp.ok = false;
+        resp.error_code = "E_BAD_REQUEST";
+        resp.error_message = "events.poll requires wait_ms 0..30000 and interval_ms 10..1000";
+        return resp;
+      }
+      const auto wait_ms = static_cast<std::int64_t>(wait_value);
+      const auto interval_ms = static_cast<std::int64_t>(interval_value);
+      const auto start = std::chrono::steady_clock::now();
+      Snapshot latest = snap;
+
       while (true) {
-        auto events = backend_->poll_events(*old, snap);
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                           std::chrono::steady_clock::now() - start)
-                           .count();
-        if (!events.empty() || wait_ms == 0 || elapsed >= (int64_t)wait_ms) {
+        auto events = backend_->poll_events(*old, latest);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - start).count();
+        if (!events.empty() || wait_ms == 0 || elapsed >= wait_ms) {
           json::Array arr;
           for (size_t i = 0; i < events.size(); ++i) {
+            // Sequence remains response-local for this legacy snapshot API.
             events[i].seq = i + 1;
             arr.push_back(event_to_json(events[i]));
           }
@@ -346,9 +383,125 @@ namespace wininspect {
           resp.result = arr;
           return resp;
         }
-        auto sleep_for_ms = std::min((int64_t)interval_ms, (int64_t)wait_ms - elapsed);
-        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_for_ms));
+        const auto remaining_ms = wait_ms - elapsed;
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(std::min(interval_ms, remaining_ms)));
+        // The old code reused an immutable dispatch-time snapshot here, so
+        // a window created during wait could never be observed by polling.
+        latest = backend_->capture_snapshot();
       }
+    };
+
+    // --- Versioned, read-only WinEvent observation ---
+    // The source is process-scoped, not a new transport or control broker.
+    // v0 uses an explicit incarnation+offset but never a reader-name cursor.
+    dispatch_["observer.capabilities"] = [this](const CoreRequest&, const Snapshot&,
+                                                 const Snapshot*) -> CoreResponse {
+      CoreResponse resp;
+      json::Object o;
+      const auto caps = backend_->get_capabilities();
+      o["contract"] = "wininspect.observer.read.v0";
+      o["source"] = "win32.setwineventhook";
+      o["runtime"] = caps.is_wine ? "wine" : "windows";
+      o["state"] = observer_ && observer_->running() ? "registered" : "disabled";
+      o["event_delivery"] = "unverified";
+      o["scope"] = "desktop";
+      o["target_identity"] = "not_provided";
+      o["actuation_authority"] = false;
+      o["max_batch"] = 128.0;
+      o["retention"] = 128.0;
+      resp.ok = true;
+      resp.result = o;
+      return resp;
+    };
+
+    dispatch_["observer.open"] = [this](const CoreRequest&, const Snapshot&,
+                                         const Snapshot*) -> CoreResponse {
+      CoreResponse resp;
+      const auto initial = observer_ ? observer_->open_cursor() : ObserverOpenCursor{};
+      if (initial.stream.empty()) {
+        resp.ok = false;
+        resp.error_code = "E_OBSERVER_UNSUPPORTED";
+        resp.error_message = "native observation is disabled or unavailable";
+        return resp;
+      }
+      json::Object o;
+      o["contract"] = "wininspect.observer.read.v0";
+      o["source"] = "win32.setwineventhook";
+      o["stream"] = initial.stream;
+      // Source incarnation is independent of a desktop control lease and UIA epoch.
+      // All callers begin at the current producer offset; there are no server-side
+      // reader identities or resumable reader-name tokens in this v0 contract.
+      o["after_sequence"] = static_cast<double>(initial.after_sequence);
+      o["scope"] = "desktop";
+      o["cursor_mode"] = "explicit_stream_and_offset";
+      resp.ok = true;
+      resp.result = o;
+      return resp;
+    };
+
+    dispatch_["observer.poll"] = [this](const CoreRequest& req, const Snapshot&,
+                                         const Snapshot*) -> CoreResponse {
+      CoreResponse resp;
+      if (!observer_ || !observer_->running()) {
+        resp.ok = false;
+        resp.error_code = "E_OBSERVER_UNSUPPORTED";
+        resp.error_message = "native observation is disabled or unavailable";
+        return resp;
+      }
+      const auto stream = get_str(req.params, "stream");
+      const auto offset = get_num(req.params, "after_sequence");
+      const double max_value = get_num(req.params, "max_events").value_or(32.0);
+      if (!stream || stream->empty() || stream->size() > 96 ||
+          !offset || !std::isfinite(*offset) || *offset < 0 ||
+          *offset > 9007199254740991.0 || std::trunc(*offset) != *offset ||
+          !std::isfinite(max_value) || max_value < 1 || max_value > 128 ||
+          std::trunc(max_value) != max_value) {
+        resp.ok = false;
+        resp.error_code = "E_BAD_REQUEST";
+        resp.error_message = "invalid observer stream, offset or bounded max_events";
+        return resp;
+      }
+      const auto read = observer_->poll(*stream, static_cast<std::uint64_t>(*offset),
+                                        static_cast<std::size_t>(max_value));
+      if (read.status != "idle" && read.status != "observed") {
+        resp.ok = false;
+        if (read.status == "overflow") {
+          resp.error_code = "E_OBSERVER_OVERFLOW";
+        } else if (read.status == "gap") {
+          resp.error_code = "E_OBSERVER_GAP";
+        } else if (read.status == "stale_source") {
+          resp.error_code = "E_OBSERVER_STALE_SOURCE";
+        } else if (read.status == "invalid_cursor") {
+          resp.error_code = "E_OBSERVER_INVALID_CURSOR";
+        } else {
+          resp.error_code = "E_OBSERVER_UNSUPPORTED";
+        }
+        // Error codes distinguish recovery conditions; error text stays fixed.
+        resp.error_message = "reinspection_required";
+        return resp;
+      }
+      json::Array events;
+      for (const auto& event : read.events) {
+        json::Object item;
+        item["contract"] = "observer.portable.v0";
+        item["stream"] = *stream;
+        item["source"] = "win32.setwineventhook";
+        item["sequence"] = static_cast<double>(event.sequence);
+        item["status"] = "observed";
+        item["kind"] = event.kind;
+        events.push_back(item);
+      }
+      json::Object o;
+      o["contract"] = "wininspect.observer.read.v0";
+      o["scope"] = "desktop";
+      o["status"] = read.status;
+      o["next_sequence"] = static_cast<double>(read.next_sequence);
+      o["events"] = events;
+      o["reinspect_required"] = false;
+      resp.ok = true;
+      resp.result = o;
+      return resp;
     };
 
     dispatch_["session.terminate"] = [](const CoreRequest&, const Snapshot&, const Snapshot*) {
@@ -722,12 +875,24 @@ namespace wininspect {
       CoreResponse resp;
       auto l = get_num(req.params, "left"), t = get_num(req.params, "top"),
            r = get_num(req.params, "right"), bm = get_num(req.params, "bottom");
-      if (!l || !t || !r || !bm)
-        throw std::runtime_error("missing region");
-      Rect rect{(long)*l, (long)*t, (long)*r, (long)*bm};
+      const auto layout = l && t && r && bm ? capture_layout(*l, *t, *r, *bm) : std::nullopt;
+      if (!layout) {
+        resp.ok = false;
+        resp.error_code = "E_CAPTURE_REGION_OR_LIMIT";
+        resp.error_message = "capture region must use ordered integer coordinates and fit the BMP response budget";
+        return resp;
+      }
+      const Rect rect{static_cast<long>(*l), static_cast<long>(*t),
+                      static_cast<long>(*r), static_cast<long>(*bm)};
       auto sc = backend_->capture_screen(rect);
-      if (!sc)
-        throw std::runtime_error("capture failed");
+      if (!sc || sc->width != static_cast<int>(layout->width) ||
+          sc->height != static_cast<int>(layout->height) ||
+          !decode_capture_bmp(sc->data_b64, layout->width, layout->height)) {
+        resp.ok = false;
+        resp.error_code = "E_CAPTURE_UNAVAILABLE";
+        resp.error_message = "capture failed or returned invalid bitmap content or extent";
+        return resp;
+      }
       json::Object o;
       o["width"] = (double)sc->width;
       o["height"] = (double)sc->height;
@@ -804,13 +969,17 @@ namespace wininspect {
         throw std::runtime_error("missing command");
       auto args = get_str(req.params, "args").value_or("");
       auto r = backend_->execute_process(*cmd, args);
-      json::Object o;
-      o["pid"] = (double)r.pid;
-      o["stdout"] = r.stdout_str;
-      o["stderr"] = r.stderr_str;
-      o["exit_code"] = (double)r.exit_code;
-      resp.ok = true;
-      resp.result = o;
+      auto receipt = process_execution_receipt(r);
+      resp.ok = process_exec_complete(r);
+      if (resp.ok) {
+        // A completed nonzero child exit is an observed result, not a spawn or
+        // transport error. The caller decides what that command exit means.
+        resp.result = std::move(receipt);
+      } else {
+        resp.error_code = process_execution_error_code(r);
+        resp.error_message = "Process execution did not complete with verified output and cleanup";
+        resp.error_data = std::move(receipt);
+      }
       return resp;
     };
 
@@ -1164,34 +1333,52 @@ namespace wininspect {
     // --- ui automation ---
     dispatch_["ui.inspect"] = [this](const CoreRequest& req, const Snapshot&, const Snapshot*) {
       CoreResponse resp;
-      auto hwnd_s = get_str(req.params, "hwnd");
+      const auto hwnd_s = get_str(req.params, "hwnd");
       if (!hwnd_s)
         throw std::runtime_error("missing hwnd");
-      auto hwnd = parse_hwnd(*hwnd_s);
+      const auto hwnd = parse_hwnd(*hwnd_s);
       if (!hwnd)
         throw std::runtime_error("bad hwnd");
-      auto elements = backend_->inspect_ui_elements(*hwnd);
+      const auto inspected = backend_->inspect_ui_elements(*hwnd);
+      if (!inspected.available || inspected.target_epoch.empty()) {
+        resp.ok = false;
+        resp.error_code = "E_UIA_TARGET_UNAVAILABLE";
+        resp.error_message = "UIA target identity unavailable or changed during inspection";
+        return resp;
+      }
       json::Array arr;
-      for (const auto& el : elements)
+      for (const auto& el : inspected.elements)
         arr.push_back(ui_element_to_json(el));
-      resp.ok = true;
-      resp.result = arr;
+      json::Object result;
+      result["target_epoch"] = inspected.target_epoch;
+      result["elements"] = arr;
+      resp.result = result;
       return resp;
     };
 
     dispatch_["ui.invoke"] = [this](const CoreRequest& req, const Snapshot&, const Snapshot*) {
       CoreResponse resp;
-      auto hwnd_s = get_str(req.params, "hwnd");
-      auto aid = get_str(req.params, "automation_id");
+      const auto hwnd_s = get_str(req.params, "hwnd");
+      const auto aid = get_str(req.params, "automation_id");
+      const auto epoch = get_str(req.params, "expected_target_epoch");
       if (!hwnd_s || !aid)
         throw std::runtime_error("missing hwnd/automation_id");
-      auto hwnd = parse_hwnd(*hwnd_s);
+      const auto hwnd = parse_hwnd(*hwnd_s);
       if (!hwnd)
         throw std::runtime_error("bad hwnd");
-      json::Object o;
-      o["invoked"] = backend_->invoke_ui_element(*hwnd, *aid);
-      resp.ok = true;
-      resp.result = o;
+      // v0.5 contract: every UIA action has an explicit prior observation.
+      // This epoch is *not* a lease, credential, or replacement for admission.
+      if (!epoch || epoch->size() < 5 || epoch->size() > 192 ||
+          epoch->compare(0, 3, "v1:") != 0) {
+        resp.ok = false;
+        resp.error_code = "E_UIA_TARGET_EPOCH_REQUIRED";
+        resp.error_message = "expected_target_epoch must come from a successful ui.inspect";
+        return resp;
+      }
+      const auto invoked = backend_->invoke_ui_element(*hwnd, *aid, *epoch);
+      json::Object result;
+      result["status"] = ui_invoke_status_name(invoked.status);
+      resp.result = result;
       return resp;
     };
 
@@ -1264,16 +1451,19 @@ namespace wininspect {
       return resp;
     };
 
-    dispatch_["daemon.shutdown"] = [](const CoreRequest&, const Snapshot&, const Snapshot*) {
-      // Signal the daemon to shut down gracefully.
-      // We schedule exit on a thread so the RPC response is sent first.
+    dispatch_["daemon.shutdown"] = [this](const CoreRequest&, const Snapshot&, const Snapshot*) {
+      // Only the daemon may own shutdown, transport reply flushing, and
+      // draining. CoreEngine never exits the process or starts a detached
+      // thread. This callback is currently intentionally NOT installed.
       CoreResponse resp;
+      if (!shutdown_request_ || !shutdown_request_()) {
+        resp.ok = false;
+        resp.error_code = "E_SHUTDOWN_UNAVAILABLE";
+        resp.error_message = "daemon-owned shutdown handoff unavailable";
+        return resp;
+      }
       resp.ok = true;
-      resp.result = json::Object{{"ok", true}};
-      std::thread([]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        std::exit(0);
-      }).detach();
+      resp.result = json::Object{{"accepted", true}};
       return resp;
     };
 
@@ -1423,6 +1613,7 @@ namespace wininspect {
       std::string stype = type_opt.value_or("generic");
       cred_mgr_.force_dpapi();
       bool ok = cred_mgr_.store(*target, *username, stype, blob);
+      CredentialManager::secure_zero_memory(blob.data(), blob.size());
       json::Object o;
       o["ok"] = ok;
       resp.ok = true;
@@ -1500,35 +1691,99 @@ namespace wininspect {
                                               const Snapshot*) {
       CoreResponse resp;
       auto type = get_str(req.params, "type").value_or("password");
-      auto length = (size_t)get_num(req.params, "length").value_or(32);
+
+      // Validate length parameter
+      size_t length = 32;
+      auto it_len = req.params.find("length");
+      if (it_len != req.params.end()) {
+        if (!it_len->second.is_num()) {
+          resp.ok = false;
+          resp.error_code = "E_BAD_REQUEST";
+          resp.error_message = "length must be a number";
+          return resp;
+        }
+        double raw_len = it_len->second.as_num();
+        if (std::isnan(raw_len) || std::isinf(raw_len) ||
+            raw_len < static_cast<double>(CredentialManager::MIN_PASSWORD_LENGTH) ||
+            raw_len > static_cast<double>(CredentialManager::MAX_PASSWORD_LENGTH) ||
+            raw_len != std::floor(raw_len)) {
+          resp.ok = false;
+          resp.error_code = "E_BAD_REQUEST";
+          resp.error_message = "invalid length (must be an integer between 1 and 1024)";
+          return resp;
+        }
+        length = static_cast<size_t>(raw_len);
+      }
+
       auto target = get_str(req.params, "target");
+      if (target && target->empty()) {
+        resp.ok = false;
+        resp.error_code = "E_BAD_REQUEST";
+        resp.error_message = "target must not be empty";
+        return resp;
+      }
 
       json::Object o;
       if (type == "password" || type == "password-only") {
-        o["password"] = CredentialManager::generate_password(length);
+        std::string pwd = CredentialManager::generate_password(length);
+        if (pwd.empty()) {
+          resp.ok = false;
+          resp.error_code = "E_CRYPTO_RNG";
+          resp.error_message = "secure random password generation failed";
+          return resp;
+        }
+
         if (target) {
           cred_mgr_.force_dpapi();
-          std::vector<uint8_t> blob(o["password"].as_str().begin(), o["password"].as_str().end());
-          cred_mgr_.store(*target, "generated", "password", blob);
+          std::vector<uint8_t> blob(pwd.begin(), pwd.end());
+          bool stored = cred_mgr_.store(*target, "generated", "password", blob);
+          CredentialManager::secure_zero_memory(blob.data(), blob.size());
+          if (!stored) {
+            CredentialManager::secure_zero_memory(pwd.data(), pwd.size());
+            resp.ok = false;
+            resp.error_code = "E_STORE_FAILED";
+            resp.error_message = "failed to store generated credential";
+            return resp;
+          }
           o["stored"] = true;
         }
         else {
           o["stored"] = false;
         }
+        o["password"] = pwd;
+        CredentialManager::secure_zero_memory(pwd.data(), pwd.size());
       }
       else if (type == "ed25519") {
         auto kp = CredentialManager::generate_ed25519_keypair();
-        o["private_key"] = kp.first;
-        o["public_key"] = kp.second;
+        if (kp.first.empty() || kp.second.empty()) {
+          resp.ok = false;
+          resp.error_code = "E_CRYPTO_RNG";
+          resp.error_message = "ed25519 keypair generation failed";
+          return resp;
+        }
+
         if (target) {
           cred_mgr_.force_dpapi();
           std::vector<uint8_t> blob(kp.first.begin(), kp.first.end());
-          cred_mgr_.store(*target, "generated", "ssh-key", blob);
+          bool stored = cred_mgr_.store(*target, "generated", "ssh-key", blob);
+          CredentialManager::secure_zero_memory(blob.data(), blob.size());
+          if (!stored) {
+            CredentialManager::secure_zero_memory(kp.first.data(), kp.first.size());
+            CredentialManager::secure_zero_memory(kp.second.data(), kp.second.size());
+            resp.ok = false;
+            resp.error_code = "E_STORE_FAILED";
+            resp.error_message = "failed to store generated credential";
+            return resp;
+          }
           o["stored"] = true;
         }
         else {
           o["stored"] = false;
         }
+        o["private_key"] = kp.first;
+        o["public_key"] = kp.second;
+        CredentialManager::secure_zero_memory(kp.first.data(), kp.first.size());
+        CredentialManager::secure_zero_memory(kp.second.data(), kp.second.size());
       }
       else {
         resp.ok = false;
@@ -1724,7 +1979,37 @@ namespace wininspect {
     try {
       auto it = dispatch_.find(req.method);
       if (it != dispatch_.end()) [[likely]] {
-        resp = it->second(req, snapshot, old_snapshot);
+        // Input and GUI mutations converge here for all transports. The
+        // executor must hold the authority generation lock *through* the
+        // backend operation, not merely approve the request at ingress.
+        // Always derive the remote mutation boundary from the existing
+        // method policy table, not a hand-maintained list of RPC prefixes.
+        // This provisional daemon executor admits only input.mouseClick and
+        // input.keyPress; process, memory, service, registry, credential,
+        // clipboard, update and shutdown mutations fail closed until each
+        // acquires its own least-authority execution policy.
+        // A new method without an explicit policy classification is also
+        // denied by daemon-owned engines. Never default an unknown method to
+        // observation-only just because it lacks an input.* prefix.
+        const bool fenced =
+            pit == policy_table().end() || pit->second.mutates;
+        if (input_executor_required_ && fenced) {
+          // With no trusted origin or with a compound/unbounded operation,
+          // fail closed. A trusted callback may execute one bounded action.
+          const bool executed = input_executor_ &&
+              input_executor_(req, [&] {
+                resp = it->second(req, snapshot, old_snapshot);
+              });
+          if (!executed) {
+            resp.ok = false;
+            resp.result = json::Null{};
+            resp.error_code = "E_INPUT_AUTHORITY_REQUIRED";
+            resp.error_message = "trusted bounded actuation unavailable";
+          }
+        }
+        else {
+          resp = it->second(req, snapshot, old_snapshot);
+        }
       }
       else [[unlikely]] {
         resp.ok = false;
@@ -1741,6 +2026,9 @@ namespace wininspect {
     }
 
   after_dispatch:
+    // A handler can replace the initial response. Restore request correlation
+    // for success, refusal and error paths before metrics/audit serialization.
+    resp.id = req.id;
     auto end_time = std::chrono::steady_clock::now();
     auto duration_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();

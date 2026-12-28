@@ -1,6 +1,6 @@
 [build-system]
 requires = ["setuptools>=64", "wheel"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "wininspect"
@@ -38,3 +38,7 @@ dev = [
     "build>=1.0",
     "twine>=4.0",
 ]
+
+[tool.setuptools.packages.find]
+include = ["wininspect", "wininspect.*"]
+namespaces = false

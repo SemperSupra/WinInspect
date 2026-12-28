@@ -44,12 +44,32 @@ namespace wininspect {
     /// List all stored credential targets and metadata (no blob data).
     std::vector<CredentialEntry> list() const;
 
+    /// Password length boundaries
+    static constexpr size_t MIN_PASSWORD_LENGTH = 1;
+    static constexpr size_t MAX_PASSWORD_LENGTH = 1024;
+
+    /// Securely zero memory buffer
+    static void secure_zero_memory(void* ptr, size_t size);
+
     /// Generate a cryptographically random password of given length.
     /// Characters: A-Z, a-z, 0-9, and specials.
     static std::string generate_password(size_t length = 32);
 
     /// Generate an Ed25519 keypair, returns {private_key_pem, public_key_pem}.
     static std::pair<std::string, std::string> generate_ed25519_keypair();
+
+    /// Obtain cryptographically secure random bytes. Fails closed if buf is null or RNG fails.
+    static bool get_random_bytes(uint8_t* buf, size_t len);
+
+#ifdef WININSPECT_TEST_HOOKS
+    /// Fault injection test hooks (strictly isolated to test builds)
+    static void set_test_rng_failure(int fail_after_bytes = 0);
+    static void reset_test_rng_failure();
+    static void set_test_store_failure(bool fail = true);
+    static void reset_test_store_failure();
+    static void set_test_keypair(std::pair<std::string, std::string> kp);
+    static void reset_test_keypair();
+#endif
 
     /// Filter known credential target names from a string (for log redaction).
     /// Replaces target names with "<REDACTED>".
