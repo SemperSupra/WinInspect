@@ -1,4 +1,4 @@
-name: Installed rotation, GUI properties and rollback
+name: Installed CLI, portable client, Find and rollback
 on:
   pull_request:
     paths:
@@ -6,6 +6,8 @@ on:
       - 'scripts/owned-window.py'
       - 'scripts/sample.c'
       - 'scripts/gui-accessibility.ps1'
+      - 'scripts/cli-read.py'
+      - 'scripts/portable-check.py'
 permissions:
   contents: read
 jobs:
@@ -193,6 +195,14 @@ jobs:
           $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
           cmd.exe /c "call `"$vcvars`" && cl.exe /nologo /W4 /MT scripts\sample.c /Fe:scripts\sample.exe user32.lib"
           if ($LASTEXITCODE) { throw 'Sample build failed' }
+          $env:GOTOOLCHAIN = 'go1.26.2'
+          $env:CGO_ENABLED = '0'
+          $env:GOARCH = 'amd64'
+          $env:GOWORK = 'off'
+          $env:GOOS = 'windows'
+          go build -C source/clients/portable -trimpath -buildvcs=false -o ../../../scripts/portable.exe
+          if ($LASTEXITCODE) { throw 'Windows portable build' }
+          Write-Host "Portable SHA256 $((Get-FileHash scripts/portable.exe).Hash)"
           Invoke-Fixture $new
           Assert-Version 'v0.5.0' 'v0.5.0'
           if ((Read-Payload $dir) -join ',' -cne ((Read-Payload source/dist/staging) -join ',')) { throw 'Upgrade payload mismatch' }
@@ -203,6 +213,10 @@ jobs:
             python scripts/owned-window.py (Join-Path $dir 'wininspectd.exe')
             if ($LASTEXITCODE) { throw 'Installed daemon failed' }
           } catch { Write-Warning $_; $failed += 'daemon' }
+          try {
+            python scripts/portable-check.py (Join-Path $dir 'wininspectd.exe')
+            if ($LASTEXITCODE) { throw 'Portable client failed' }
+          } catch { Write-Warning $_; $failed += 'portable' }
           try {
             $env:WI_TEST_INSTALLED = '1'
             pwsh -NoProfile -File scripts/gui-accessibility.ps1

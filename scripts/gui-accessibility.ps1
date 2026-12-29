@@ -12,6 +12,8 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class OwnedGui {
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    public static extern IntPtr SetFindText(IntPtr h, uint msg, IntPtr key, string text, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr key, IntPtr arg);
@@ -67,7 +69,7 @@ int wmain(int argc, wchar_t **argv) {
       if(label && wcsstr(label,L"WinInspect sample 73")) { ++matches; sampleRow=row; }
       SysFreeString(label);
     }
-    if(matches!=_wtoi(argv[4])) return 24;
+    if(matches!=(_wtoi(argv[4])==1 ? 1 : 0)) return 24;
     HWND grid=nullptr;
     EnumChildWindows(h,[](HWND child, LPARAM data)->BOOL {
       wchar_t cls[64]{};
@@ -205,10 +207,17 @@ try {
         if ($LASTEXITCODE) { throw "Find UIA check failed: $LASTEXITCODE" }
         Write-Host "PASS accessible controls and Tab from Connect to Find for menu $($row[0])"
     }
-    function Assert-Journey([int]$Expected) {
+    function Assert-Journey([int]$Expected, [string]$Action='connect') {
         [void](Read-Control $main)
         $result = [IntPtr]::Zero
-        if (![OwnedGui]::SendMessageTimeoutW($main,273,[IntPtr]601,0,2,3000,[ref]$result)) { throw 'Connect timeout' }
+        if ($Action -eq 'filter' -or $Action -eq 'clear') {
+            [void](Read-Control $find)
+            $query = if ($Action -eq 'filter') { 'absent-sample-e64a86' } else { '' }
+            if (![OwnedGui]::SetFindText($find,12,0,$query,2,3000,[ref]$result) -or !$result.ToInt64()) { throw 'Find failed' }
+        } elseif ($Action -eq 'refresh') {
+            [void](Read-Control $find)
+            if (![OwnedGui]::PostMessageW($find,256,116,1)) { throw 'F5 failed' }
+        } elseif (![OwnedGui]::SendMessageTimeoutW($main,273,[IntPtr]601,0,2,3000,[ref]$result)) { throw 'Connect timeout' }
         for ($i=0; $i -lt 30; $i++) {
             Start-Sleep -Milliseconds 300
             & $tool ($main.ToInt64()) $app.Id journey $Expected
@@ -229,12 +238,18 @@ try {
     try {
         $daemon = Start-Fixture
         if ($sample.HasExited -or !(Test-Path (Join-Path $sampleRoot 'owner.txt'))) { throw 'Missing sample' }
+        python scripts/cli-read.py (Join-Path $root 'wininspect.exe') (Join-Path $sampleRoot 'owner.txt')
+        if ($LASTEXITCODE) { throw 'Installed CLI failed' }
         Assert-Journey 1
         Write-Host 'PASS Connect and UIA selection show owned sample title in properties'
+        Assert-Journey 2 'filter'
+        Write-Host 'PASS Find removes sample and stale properties while connected'
+        Assert-Journey 1 'clear'
+        Write-Host 'PASS clearing Find permits reselection and restores title'
         $daemon.Kill()
         if (!$daemon.WaitForExit(5000)) { throw 'Stop failed' }
-        Assert-Journey 0
-        Write-Host 'PASS refresh clears stale sample and property rows and shows disconnection'
+        Assert-Journey 0 'refresh'
+        Write-Host 'PASS F5 clears stale sample and property rows and shows disconnection'
         $daemon = Start-Fixture
         Assert-Journey 1
         if ($sample.HasExited -or $daemon.HasExited) { throw 'Unexpected exit' }
