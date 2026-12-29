@@ -18,6 +18,45 @@ public static class OwnedGui {
     [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr key, IntPtr arg, uint flags, uint ms, out IntPtr result);
 }
 '@
+[Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly(
+    (New-Object System.Reflection.AssemblyName('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')))
+Write-Host "Desktop session $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+$reference = @'
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class ReferenceWindow {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex,string c,string t,int style,int x,int y,int w,int h,IntPtr parent,IntPtr id,IntPtr i,IntPtr p);
+ [DllImport("user32.dll")] static extern int GetMessage(IntPtr m,IntPtr w,int a,int b);
+ [DllImport("user32.dll")] static extern IntPtr DispatchMessage(IntPtr m);
+ public static void Run() {
+   var z = IntPtr.Zero;
+   var top = CreateWindowEx(0,"STATIC","Fixture",0x10cf0000,30,30,320,140,z,z,z,z);
+   var btn = CreateWindowEx(0,"BUTTON","Reference",0x50010000,10,10,120,40,top,(IntPtr)601,z,z);
+   var msg = Marshal.AllocHGlobal(128);
+   while(GetMessage(msg,z,0,0)>0) DispatchMessage(msg);
+ }
+}
+"@
+[ReferenceWindow]::Run()
+'@
+$refPath = Join-Path $env:RUNNER_TEMP 'native-control-reference.ps1'
+Set-Content $refPath $reference -Encoding ascii
+$refProc = Start-Process powershell.exe -ArgumentList "-NoProfile -NonInteractive -File `"$refPath`"" -PassThru -NoNewWindow
+try {
+    for ($i=0; $i -lt 100; $i++) {
+        $refProc.Refresh()
+        if ($refProc.MainWindowHandle -ne 0) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $h = [OwnedGui]::GetDlgItem($refProc.MainWindowHandle,601)
+    if ($h -eq 0) { throw 'Reference window missing' }
+    $r = [Windows.Automation.AutomationElement]::FromHandle($h).Current
+    Write-Host "Reference $($r.ClassName) type=$($r.ControlType.ProgrammaticName) keyboard=$($r.IsKeyboardFocusable)"
+} finally {
+    if (!$refProc.HasExited) { $refProc.Kill() }
+    $refProc.Dispose()
+}
 function Read-Control([IntPtr] $Handle) {
     $ownerId = [uint32]0
     [void][OwnedGui]::GetWindowThreadProcessId($Handle, [ref]$ownerId)
@@ -51,7 +90,7 @@ try {
         $edit = Read-Control $find
         foreach ($control in @($button,$edit)) {
             $state = $control.Current
-            Write-Host "Control $($state.AutomationId) name=$($state.Name) type=$($state.ControlType.ProgrammaticName) enabled=$($state.IsEnabled) keyboard=$($state.IsKeyboardFocusable) offscreen=$($state.IsOffscreen)"
+            Write-Host "Control $($state.AutomationId) name=$($state.Name) class=$($state.ClassName) type=$($state.ControlType.ProgrammaticName) enabled=$($state.IsEnabled) keyboard=$($state.IsKeyboardFocusable) offscreen=$($state.IsOffscreen)"
         }
         foreach ($control in @($button,$edit)) {
             if (!$control.Current.IsEnabled -or !$control.Current.IsKeyboardFocusable -or $control.Current.IsOffscreen) {
