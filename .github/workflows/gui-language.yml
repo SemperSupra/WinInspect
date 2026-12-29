@@ -1,0 +1,85 @@
+name: Disconnected GUI languages
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/gui-language.yml'
+      - 'scripts/gui-language.c'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52261947592
+          name: wininspect-public-projection-52261947592-1
+          path: build
+      - name: Verify published fixture
+        shell: bash
+        working-directory: build
+        run: |
+          sed -i 's/\r$//' SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          grep -F 'Release/wininspect-gui.exe' SHA256SUMS.txt
+          mkdir ../stage
+          cp Release/wininspect-gui.exe ../stage/
+      - name: Build test
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          cmd.exe /c "call `"$vcvars`" && cl.exe /nologo /W4 /MT /utf-8 scripts\gui-language.c /Fe:stage\sample.exe user32.lib"
+          if ($LASTEXITCODE) { throw 'sample build' }
+          Get-ChildItem stage -File | Where-Object Name -ne 'SHA256SUMS' | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content stage/SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gui-language-test
+          path: stage/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Check GUI languages on Windows
+        working-directory: stage
+        run: ./sample.exe
+  wine:
+    needs: native
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: gui-language-test
+          path: stage
+      - name: Verify identical GUI and test
+        working-directory: stage
+        run: sed -i 's/\r$//' SHA256SUMS && sha256sum --check SHA256SUMS
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/WineBot
+          ref: 0cf871999c35361779c200d811357ae7740a57bc
+          path: runtime
+          persist-credentials: false
+      - name: Build pinned public Wine 11 environment
+        working-directory: runtime
+        run: bash scripts/ci/build-wine11-base.sh
+      - name: Check GUI languages on Wine
+        run: |
+          timeout -k 10 240 docker run --init --rm --network none --cap-drop ALL --user winebot \
+            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec '
+              scratch=$(mktemp -d)
+              export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+              wine --version | grep -E "^wine-(1[1-9]|[2-9][0-9])[.]"
+              cd /fixture
+              xvfb-run -a wine sample.exe
+            '
