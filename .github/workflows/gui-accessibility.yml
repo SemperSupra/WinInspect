@@ -1,9 +1,10 @@
-name: Owned GUI accessibility checks
+name: Owned GUI connection and recovery
 on:
   pull_request:
     paths:
       - '.github/workflows/gui-accessibility.yml'
       - 'scripts/gui-accessibility.ps1'
+      - 'scripts/sample.c'
 permissions:
   contents: read
   actions: read
@@ -29,7 +30,7 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           grep -F 'Release/wininspect-gui.exe' SHA256SUMS.txt
           mkdir ../stage
-          cp Release/wininspect-gui.exe ../stage/
-      - name: Exercise only the disconnected GUI
+          cp Release/wininspect-gui.exe Release/wininspectd.exe ../stage/
+      - name: Exercise localized controls, connection, loss and recovery
         shell: pwsh
         run: ./scripts/gui-accessibility.ps1
