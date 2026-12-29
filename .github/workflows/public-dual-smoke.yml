@@ -92,11 +92,15 @@ jobs:
           $digest = (Get-FileHash stage/wininspectd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  wininspectd.exe" | Set-Content stage/SHA256SUMS -Encoding ascii
           Write-Host "Daemon SHA256 $digest"
+          foreach ($file in @('public-health.py')) {
+            $hash = (Get-FileHash "stage/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $file" | Add-Content stage/SHA256SUMS -Encoding ascii
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: public-smoke-pe
           path: stage/
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
       - name: Native configuration and portable usage
         run: ./scripts/Test-PublicProjectedBinarySmoke.ps1
@@ -132,7 +136,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          timeout 240 docker run --rm --network none --cap-drop ALL --user winebot \
+          timeout -k 10 240 docker run --init --rm --network none --cap-drop ALL --user winebot \
             -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec '
               scratch=$(mktemp -d)
               cd "$scratch"
@@ -151,7 +155,7 @@ jobs:
           PY
       - name: TLS health on Wine
         run: |
-          timeout 240 docker run --rm --network none --cap-drop ALL --user winebot \
+          timeout -k 10 240 docker run --init --rm --network none --cap-drop ALL --user winebot \
             -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec '
               scratch=$(mktemp -d)
               export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
