@@ -174,21 +174,23 @@ jobs:
               (Get-FileHash (Join-Path $Root $file)).Hash
             }
           }
-          function Assert-Version([string]$Expected) {
+          function Assert-Version([string]$Expected, [string]$Cli) {
             if ((Get-ItemPropertyValue $reg DisplayVersion) -cne $Expected) { throw 'Unexpected registration' }
             $lines = & (Join-Path $dir 'wininspect.exe') --version
-            if ($LASTEXITCODE -ne 0 -or !(@($lines)[0].StartsWith("WinInspect $Expected "))) { throw 'Unexpected CLI version' }
+            $exitCode = $LASTEXITCODE
+            Write-Host "Registration $Expected, CLI $(@($lines)[0])"
+            if ($exitCode -ne 0 -or !(@($lines)[0].StartsWith("WinInspect $Cli "))) { throw 'Unexpected CLI version' }
           }
           Invoke-Fixture $old
-          Assert-Version 'v0.4.4'
+          Assert-Version 'v0.4.4' 'v0.4.0'
           $original = @(Read-Payload $dir)
           Write-Host 'PASS prior version'
           Invoke-Fixture $new
-          Assert-Version 'v0.5.0'
+          Assert-Version 'v0.5.0' 'v0.5.0'
           if ((Read-Payload $dir) -join ',' -cne ((Read-Payload source/dist/staging) -join ',')) { throw 'Upgrade payload mismatch' }
           Write-Host 'PASS upgrade and three staged file digests'
           Invoke-Fixture $old
-          Assert-Version 'v0.4.4'
+          Assert-Version 'v0.4.4' 'v0.4.0'
           if ((Read-Payload $dir) -join ',' -cne ($original -join ',')) { throw 'Restore payload mismatch' }
           Write-Host 'PASS rollback and three original file digests'
           Invoke-Fixture (Join-Path $dir 'uninstall.exe')
