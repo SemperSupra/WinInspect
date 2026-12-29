@@ -1,4 +1,4 @@
-name: Owned GUI selection and property recovery
+name: Owned GUI search and keyboard refresh
 on:
   pull_request:
     paths:
