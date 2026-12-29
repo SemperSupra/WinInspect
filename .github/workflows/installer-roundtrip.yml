@@ -1,8 +1,11 @@
-name: Disposable installer round trip
+name: Installed integration and rollback
 on:
   pull_request:
     paths:
       - '.github/workflows/installer-roundtrip.yml'
+      - 'scripts/owned-window.py'
+      - 'scripts/sample.c'
+      - 'scripts/gui-accessibility.ps1'
 permissions:
   contents: read
 jobs:
@@ -185,10 +188,25 @@ jobs:
           Assert-Version 'v0.4.4' 'v0.4.0'
           $original = @(Read-Payload $dir)
           Write-Host 'PASS prior version'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          cmd.exe /c "call `"$vcvars`" && cl.exe /nologo /W4 /MT scripts\sample.c /Fe:scripts\sample.exe user32.lib"
+          if ($LASTEXITCODE) { throw 'Sample build failed' }
           Invoke-Fixture $new
           Assert-Version 'v0.5.0' 'v0.5.0'
           if ((Read-Payload $dir) -join ',' -cne ((Read-Payload source/dist/staging) -join ',')) { throw 'Upgrade payload mismatch' }
           Write-Host 'PASS upgrade and three staged file digests'
+          Read-Payload $dir | ForEach-Object { Write-Host "Installed SHA256 $_" }
+          $failed = @()
+          try {
+            python scripts/owned-window.py (Join-Path $dir 'wininspectd.exe')
+            if ($LASTEXITCODE) { throw 'Installed daemon failed' }
+          } catch { Write-Warning $_; $failed += 'daemon' }
+          try {
+            pwsh -NoProfile -File scripts/gui-accessibility.ps1
+            if ($LASTEXITCODE) { throw 'Installed GUI failed' }
+          } catch { Write-Warning $_; $failed += 'GUI' }
           Invoke-Fixture $old
           Assert-Version 'v0.4.4' 'v0.4.0'
           if ((Read-Payload $dir) -join ',' -cne ($original -join ',')) { throw 'Restore payload mismatch' }
@@ -197,3 +215,5 @@ jobs:
           for ($i=0; $i -lt 60 -and ((Test-Path $dir) -or (Test-Path $reg)); $i++) { Start-Sleep 1 }
           if ((Test-Path $dir) -or (Test-Path $reg)) { throw 'Incomplete cleanup' }
           Write-Host 'PASS final cleanup'
+
+          if ($failed.Count) { throw "Installed checks failed: $failed" }

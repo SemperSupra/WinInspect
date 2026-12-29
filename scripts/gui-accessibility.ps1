@@ -1,0 +1,142 @@
+#Requires -Version 5.1
+if ($PSVersionTable.PSEdition -eq 'Core') {
+    # Use the Windows Desktop UI Automation client and its Win32 proxies.
+    powershell.exe -NoProfile -NonInteractive -STA -Command '& ([scriptblock]::Create([IO.File]::ReadAllText((Resolve-Path scripts/gui-accessibility.ps1).Path)))'
+    exit $LASTEXITCODE
+}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,UIAutomationClientsideProviders
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class OwnedGui {
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr key, IntPtr arg);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr key, IntPtr arg, uint flags, uint ms, out IntPtr result);
+}
+'@
+Write-Host "Desktop session $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+$tool = Join-Path $env:RUNNER_TEMP 'native-uia.exe'
+$source = Join-Path $env:RUNNER_TEMP 'native-uia.cpp'
+@'
+#include <windows.h>
+#include <uiautomation.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <wrl/client.h>
+using Microsoft::WRL::ComPtr;
+
+int wmain(int argc, wchar_t **argv) {
+  if(argc != 5 || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 10;
+  HWND h = (HWND)_wcstoui64(argv[1],nullptr,10);
+  DWORD pid = 0;
+  if (!GetWindowThreadProcessId(h,&pid) || pid != wcstoul(argv[2],nullptr,10)) return 11;
+  ComPtr<IUIAutomation> client;
+  if(FAILED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&client)))) return 12;
+  ComPtr<IUIAutomationElement> item;
+  if(FAILED(client->ElementFromHandle(h,&item))) return 13;
+  CONTROLTYPEID type = 0;
+  BOOL enabled = FALSE, keyboard = FALSE, off = TRUE, focus = FALSE;
+  BSTR name = nullptr;
+  if(FAILED(item->get_CurrentControlType(&type)) || FAILED(item->get_CurrentIsEnabled(&enabled)) ||
+     FAILED(item->get_CurrentIsKeyboardFocusable(&keyboard)) || FAILED(item->get_CurrentIsOffscreen(&off)) ||
+     FAILED(item->get_CurrentName(&name))) return 14;
+  bool named = name && wcsstr(name,argv[3]);
+  SysFreeString(name);
+  printf("Native type=%d enabled=%d keyboard=%d offscreen=%d label=%d\n",type,enabled,keyboard,off,named);
+  if(type != _wtoi(argv[4]) || !enabled || !keyboard || off || !named) return 15;
+  if(type == UIA_ButtonControlTypeId && FAILED(item->SetFocus())) return 16;
+  for (int i=0;i<30;i++) {
+    if(SUCCEEDED(item->get_CurrentHasKeyboardFocus(&focus)) && focus) return 0;
+    Sleep(100);
+  }
+  return 17;
+}
+'@ | Set-Content $source -Encoding ascii
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+cmd.exe /c "call `"$vcvars`" && cl.exe /nologo /EHsc `"$source`" /Fe:`"$tool`" user32.lib ole32.lib oleaut32.lib uiautomationcore.lib"
+if ($LASTEXITCODE) { throw 'Native probe build' }
+$reference = @'
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class ReferenceWindow {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex,string c,string t,int style,int x,int y,int w,int h,IntPtr parent,IntPtr id,IntPtr i,IntPtr p);
+ [DllImport("user32.dll")] static extern int GetMessage(IntPtr m,IntPtr w,int a,int b);
+ [DllImport("user32.dll")] static extern IntPtr DispatchMessage(IntPtr m);
+ public static void Run() {
+   var z = IntPtr.Zero;
+   var top = CreateWindowEx(0,"STATIC","Fixture",0x10cf0000,30,30,320,140,z,z,z,z);
+   var btn = CreateWindowEx(0,"BUTTON","Reference",0x50010000,10,10,120,40,top,(IntPtr)601,z,z);
+   var msg = Marshal.AllocHGlobal(128);
+   while(GetMessage(msg,z,0,0)>0) DispatchMessage(msg);
+ }
+}
+"@
+[ReferenceWindow]::Run()
+'@
+$refPath = Join-Path $env:RUNNER_TEMP 'native-control-reference.ps1'
+Set-Content $refPath $reference -Encoding ascii
+$refProc = Start-Process powershell.exe -ArgumentList "-NoProfile -NonInteractive -File `"$refPath`"" -PassThru -NoNewWindow
+try {
+    for ($i=0; $i -lt 100; $i++) {
+        $refProc.Refresh()
+        if ($refProc.MainWindowHandle -ne 0) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $h = [OwnedGui]::GetDlgItem($refProc.MainWindowHandle,601)
+    if ($h -eq 0) { throw 'Reference window missing' }
+    $r = [Windows.Automation.AutomationElement]::FromHandle($h).Current
+    & $tool ($h.ToInt64()) $refProc.Id 'Reference' 50000
+    Write-Host "Reference native result $LASTEXITCODE"
+    Write-Host "Reference $($r.ClassName) type=$($r.ControlType.ProgrammaticName) keyboard=$($r.IsKeyboardFocusable)"
+} finally {
+    if (!$refProc.HasExited) { $refProc.Kill() }
+    $refProc.Dispose()
+}
+function Read-Control([IntPtr] $Handle) {
+    $ownerId = [uint32]0
+    [void][OwnedGui]::GetWindowThreadProcessId($Handle, [ref]$ownerId)
+    if ($app.HasExited -or $ownerId -ne $app.Id) { throw 'Fixture owner changed' }
+    return [Windows.Automation.AutomationElement]::FromHandle($Handle)
+}
+$app = Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'WinInspect/wininspect-gui.exe') -WorkingDirectory (Join-Path $env:LOCALAPPDATA 'WinInspect') -PassThru
+try {
+    for ($i=0; $i -lt 100; $i++) {
+        $app.Refresh()
+        if ($app.MainWindowHandle -ne 0) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $main = $app.MainWindowHandle
+    if ((Read-Control $main).Current.ClassName -ne 'WinInspectGUI') { throw 'Unexpected GUI' }
+    if (!$app.WaitForInputIdle(5000)) { throw 'GUI did not become idle' }
+    $connect = [OwnedGui]::GetDlgItem($main,601)
+    $find = [OwnedGui]::GetDlgItem($main,602)
+    foreach ($row in @(@(711,'Connect','Find'),@(712,'Verbinden','Suchen'),@(713,'เชื่อมต่อ','ค้นหา'),@(711,'Connect','Find'))) {
+        $result = [IntPtr]::Zero
+        [void](Read-Control $main)
+        if (![OwnedGui]::SendMessageTimeoutW($main,273,[IntPtr]($row[0]),0,2,3000,[ref]$result)) { throw 'Language change timed out' }
+        $button = Read-Control $connect
+        $edit = Read-Control $find
+        foreach ($control in @($button,$edit)) {
+            $state = $control.Current
+            Write-Host "Control $($state.AutomationId) name=$($state.Name) class=$($state.ClassName) type=$($state.ControlType.ProgrammaticName) enabled=$($state.IsEnabled) keyboard=$($state.IsKeyboardFocusable) offscreen=$($state.IsOffscreen)"
+        }
+        & $tool ($connect.ToInt64()) $app.Id $row[1] 50000
+        if ($LASTEXITCODE) { throw "Connect UIA check failed: $LASTEXITCODE" }
+        if (![OwnedGui]::PostMessageW($connect,256,9,1)) { throw 'Cannot post Tab to fixture' }
+        & $tool ($find.ToInt64()) $app.Id $row[2] 50004
+        if ($LASTEXITCODE) { throw "Find UIA check failed: $LASTEXITCODE" }
+        Write-Host "PASS accessible controls and Tab from Connect to Find for menu $($row[0])"
+    }
+    if (!$app.CloseMainWindow() -or !$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'GUI did not close normally' }
+    Write-Host 'PASS clean exit'
+} finally {
+    if (!$app.HasExited) { $app.Kill() }
+    $app.Dispose()
+}
