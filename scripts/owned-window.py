@@ -1,0 +1,149 @@
+"""Local pilot policy checks using disposable test identities. Never log the payload."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def openssl(*args):
+    subprocess.run(["openssl", *args], check=True, timeout=20,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def receive(peer):
+    def exact(n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = peer.recv(n - len(buf))
+            if not chunk:
+                raise EOFError("short reply")
+            buf.extend(chunk)
+        return buf
+    n, = struct.unpack("!I", exact(4))
+    if not 0 < n <= 65536:
+        raise ValueError("invalid frame size")
+    return json.loads(exact(n))
+
+
+def run(exe):
+    launcher = [] if os.name == "nt" else ["wine"]
+    window = subprocess.Popen(launcher + [str(exe.with_name("sample.exe"))],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 50
+        while not Path("owner.txt").is_file():
+            if window.poll() is not None or time.monotonic() >= until:
+                raise RuntimeError("sample not ready")
+            time.sleep(0.2)
+        hwnd, pid = map(int, Path("owner.txt").read_text().split())
+        if hwnd <= 0 or pid <= 0:
+            raise RuntimeError("invalid owner")
+        check(exe, hwnd, pid)
+        if window.poll() is not None:
+            raise RuntimeError("sample stopped early")
+    finally:
+        if window.poll() is None:
+            window.kill()
+        window.wait(timeout=10)
+
+
+def check(exe, hwnd, pid):
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=smoke-root", "-keyout", "ca.key", "-out", "ca.pem",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    for role in ("server", "client"):
+        openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + role,
+                "-keyout", role + ".key", "-out", role + ".csr")
+        Path("ext").write_text("basicConstraints=critical,CA:FALSE\n"
+                               "keyUsage=critical,digitalSignature\n"
+                               "subjectAltName=DNS:smoke.test\n"
+                               "extendedKeyUsage=" + role + "Auth\n", encoding="ascii")
+        openssl("x509", "-req", "-in", role + ".csr", "-days", "1", "-CA", "ca.pem",
+                "-CAkey", "ca.key", "-CAcreateserial", "-extfile", "ext", "-out", role + ".pem")
+    der = ssl.PEM_cert_to_DER_cert(Path("client.pem").read_text())
+    Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_verify_locations("ca.pem")
+    ctx.load_cert_chain("client.pem", "client.key")
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        endpoint = reserve.getsockname()
+    args = ([] if os.name == "nt" else ["wine"]) + [
+        str(exe), "--no-config", "--pilot-read-only", "--tls-port", str(endpoint[1]),
+        "--tls-cert", "server.pem", "--tls-key", "server.key", "--tls-client-ca", "ca.pem",
+        "--tls-client-allowlist", "roles.txt"]
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 40
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError("daemon stopped before readiness, exit " + str(proc.returncode))
+            try:
+                raw = socket.create_connection(endpoint, timeout=3)
+                break
+            except ConnectionRefusedError:
+                if time.monotonic() > until:
+                    raise TimeoutError("daemon readiness")
+                time.sleep(0.2)
+        with raw, ctx.wrap_socket(raw, server_hostname="smoke.test") as peer:
+            hello = receive(peer)
+            if hello.get("type") != "hello" or hello.get("version") != "0.4.0":
+                raise ValueError("unexpected hello")
+            for i, (method, extra, allowed) in enumerate([
+                    ("daemon.health", {}, True),
+                    ("daemon.identity", {}, True),
+                    ("daemon.capabilities", {}, True),
+                    ("window.getInfo", {"hwnd": hex(hwnd)}, True),
+                    ("window.listTop", {}, True),
+                    ("daemon.health", {"session_id": ""}, False),
+                    ("fixture.outOfScope", {}, False),
+                    ("daemon.health", {}, True)]):
+                rid = "fixture-" + str(i)
+                data = json.dumps({"id": rid, "method": method,
+                                   "params": {"protocol_version": "0.4.0", **extra}}).encode()
+                peer.sendall(struct.pack("!I", len(data)) + data)
+                reply = receive(peer)
+                if reply.get("id") != rid or reply.get("ok") is not allowed:
+                    raise ValueError("unexpected status or correlation at " + rid)
+                if allowed:
+                    result = reply.get("result")
+                    if method == "window.listTop":
+                        if not isinstance(result, list):
+                            raise ValueError("list result type " + type(result).__name__)
+                        hits = sum(int(item["hwnd"], 0) == hwnd for item in result)
+                        if hits != 1:
+                            raise ValueError(f"owned match count {hits}, empty={not result}")
+                    elif method == "window.getInfo":
+                        if (not isinstance(result, dict) or int(result["hwnd"], 0) != hwnd
+                                or result.get("pid") != pid
+                                or result.get("title") != "WinInspect sample 73"):
+                            raise ValueError("owner mismatch")
+                    elif not isinstance(result, dict):
+                        raise ValueError("missing result at " + rid)
+                elif reply.get("error", {}).get("code") != "E_ACCESS_DENIED" or "result" in reply:
+                    raise ValueError("expected scoped denial at " + rid)
+                print("PASS", rid, method, "allowed" if allowed else "denied")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    exe = Path(sys.argv[1]).resolve(strict=True)
+    old = Path.cwd()
+    with tempfile.TemporaryDirectory() as work:
+        try:
+            os.chdir(work)
+            run(exe)
+        finally:
+            os.chdir(old)
