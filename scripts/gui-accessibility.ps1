@@ -57,16 +57,55 @@ int wmain(int argc, wchar_t **argv) {
     ComPtr<IUIAutomationElementArray> rows;
     if(FAILED(client->ElementFromHandle(tree,&root)) || FAILED(client->CreateTrueCondition(&any)) ||
        FAILED(root->FindAll(TreeScope_Descendants,any.Get(),&rows)) || !rows) return 21;
+    ComPtr<IUIAutomationElement> sampleRow;
     int count=0, matches=0;
     if(FAILED(rows->get_Length(&count))) return 22;
     for(int i=0;i<count;++i) {
       ComPtr<IUIAutomationElement> row;
       BSTR label=nullptr;
       if(FAILED(rows->GetElement(i,&row)) || FAILED(row->get_CurrentName(&label))) return 23;
-      if(label && wcsstr(label,L"WinInspect sample 73")) ++matches;
+      if(label && wcsstr(label,L"WinInspect sample 73")) { ++matches; sampleRow=row; }
       SysFreeString(label);
     }
-    return matches==_wtoi(argv[4]) ? 0 : 24;
+    if(matches!=_wtoi(argv[4])) return 24;
+    HWND grid=nullptr;
+    EnumChildWindows(h,[](HWND child, LPARAM data)->BOOL {
+      wchar_t cls[64]{};
+      GetClassNameW(child,cls,64);
+      if(GetDlgCtrlID(child)==102 && !wcscmp(cls,L"SysListView32")) {
+        *reinterpret_cast<HWND*>(data)=child;
+        return FALSE;
+      }
+      return TRUE;
+    },reinterpret_cast<LPARAM>(&grid));
+    if(!grid || !GetWindowThreadProcessId(grid,&owner) || owner!=pid) return 25;
+    DWORD_PTR n=0;
+    constexpr UINT countMessage=0x1004; // LVM_GETITEMCOUNT
+    if(!SendMessageTimeoutW(grid,countMessage,0,0,SMTO_ABORTIFHUNG,2000,&n)) return 26;
+    if(!matches) return n==0 ? 0 : 27;
+    ComPtr<IUIAutomationSelectionItemPattern> select;
+    if(FAILED(sampleRow->GetCurrentPatternAs(UIA_SelectionItemPatternId,IID_PPV_ARGS(&select))) ||
+       !select || FAILED(select->Select())) return 28;
+    ComPtr<IUIAutomationElement> properties;
+    if(FAILED(client->ElementFromHandle(grid,&properties))) return 29;
+    for(int attempt=0;attempt<12;++attempt) {
+      Sleep(100);
+      if(!SendMessageTimeoutW(grid,countMessage,0,0,SMTO_ABORTIFHUNG,2000,&n)) return 30;
+      if(!n) continue;
+      ComPtr<IUIAutomationElementArray> cells;
+      if(FAILED(properties->FindAll(TreeScope_Descendants,any.Get(),&cells)) || !cells) return 31;
+      int length=0;
+      if(FAILED(cells->get_Length(&length))) return 32;
+      for(int i=0;i<length;++i) {
+        ComPtr<IUIAutomationElement> cell;
+        BSTR value=nullptr;
+        if(FAILED(cells->GetElement(i,&cell)) || FAILED(cell->get_CurrentName(&value))) return 33;
+        bool title=value && !wcscmp(value,L"WinInspect sample 73");
+        SysFreeString(value);
+        if(title) return 0;
+      }
+    }
+    return n ? 34 : 35;
   }
   CONTROLTYPEID type = 0;
   BOOL enabled = FALSE, keyboard = FALSE, off = TRUE, focus = FALSE;
@@ -189,15 +228,15 @@ try {
         $daemon = Start-Fixture
         if ($sample.HasExited -or !(Test-Path stage/owner.txt)) { throw 'Missing sample' }
         Assert-Journey 1
-        Write-Host 'PASS Connect shows the owned sample'
+        Write-Host 'PASS Connect and UIA selection show owned sample title in properties'
         $daemon.Kill()
         if (!$daemon.WaitForExit(5000)) { throw 'Stop failed' }
         Assert-Journey 0
-        Write-Host 'PASS refresh clears stale sample and shows disconnection'
+        Write-Host 'PASS refresh clears stale sample and property rows and shows disconnection'
         $daemon = Start-Fixture
         Assert-Journey 1
         if ($sample.HasExited -or $daemon.HasExited) { throw 'Unexpected exit' }
-        Write-Host 'PASS reconnect restores owned sample'
+        Write-Host 'PASS reconnect and reselection restore owned properties'
     } finally {
         foreach ($p in @($daemon,$sample)) {
             if ($p -and !$p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
