@@ -102,8 +102,8 @@ def check(exe, hwnd, pid):
                     ("daemon.health", {}, True),
                     ("daemon.identity", {}, True),
                     ("daemon.capabilities", {}, True),
-                    ("window.listTop", {}, True),
                     ("window.getInfo", {"hwnd": hex(hwnd)}, True),
+                    ("window.listTop", {}, True),
                     ("daemon.health", {"session_id": ""}, False),
                     ("fixture.outOfScope", {}, False),
                     ("daemon.health", {}, True)]):
@@ -117,9 +117,11 @@ def check(exe, hwnd, pid):
                 if allowed:
                     result = reply.get("result")
                     if method == "window.listTop":
-                        if not isinstance(result, list) or sum(
-                                int(item["hwnd"], 0) == hwnd for item in result) != 1:
-                            raise ValueError("sample missing or duplicate")
+                        if not isinstance(result, list):
+                            raise ValueError("list result type " + type(result).__name__)
+                        hits = sum(int(item["hwnd"], 0) == hwnd for item in result)
+                        if hits != 1:
+                            raise ValueError(f"owned match count {hits}, empty={not result}")
                     elif method == "window.getInfo":
                         if (not isinstance(result, dict) or int(result["hwnd"], 0) != hwnd
                                 or result.get("pid") != pid
