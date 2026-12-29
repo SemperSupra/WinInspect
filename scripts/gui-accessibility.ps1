@@ -1,7 +1,13 @@
-#Requires -Version 7.0
+#Requires -Version 5.1
+if ($PSVersionTable.PSEdition -eq 'Core') {
+    # Use the Windows Desktop UI Automation client and its Win32 proxies.
+    powershell.exe -NoProfile -NonInteractive -STA -Command '& ([scriptblock]::Create([IO.File]::ReadAllText((Resolve-Path scripts/gui-accessibility.ps1).Path)))'
+    exit $LASTEXITCODE
+}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,UIAutomationClientsideProviders
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
