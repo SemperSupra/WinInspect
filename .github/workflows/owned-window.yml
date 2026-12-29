@@ -1,4 +1,4 @@
-name: Owned window over mutual TLS
+name: Disposable client rotation and recovery
 on:
   pull_request:
     paths:
@@ -19,47 +19,37 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
-          run-id: 52506346809
-          name: public-smoke-pe
-          path: stage
-      - name: Check daemon and build owned window
-        shell: pwsh
-        run: |
-          $digest = (Get-FileHash stage/wininspectd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -cne '0d60cefc6c3f05a094c9a36ea92509ed15f980a30f4f911ba4bd3c3df420e0eb') { throw 'Unexpected daemon' }
-          Write-Host "Daemon SHA256 $digest"
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-          cmd.exe /c "call `"$vcvars`" && cl.exe /nologo /W4 /MT scripts\sample.c /Fe:stage\sample.exe user32.lib"
-          if ($LASTEXITCODE) { throw 'sample build' }
-          Copy-Item scripts/owned-window.py stage/owned-window.py
-          Get-ChildItem stage -File | Where-Object Name -ne 'SHA256SUMS' | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-Host "Fixture $($_.Name) SHA256 $hash"
-            "$hash  $($_.Name)"
-          } | Set-Content stage/SHA256SUMS -Encoding ascii
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
+          run-id: 52507986167
           name: owned-fixture
-          path: stage/
-          retention-days: 7
-          if-no-files-found: error
+          path: stage
+      - name: Pin both test programs
+        shell: bash
+        run: |
+          cd stage
+          echo '0d60cefc6c3f05a094c9a36ea92509ed15f980a30f4f911ba4bd3c3df420e0eb  wininspectd.exe' | sha256sum -c -
+          echo '31398d17ed84a2f2d57928508cc7f53eb4f1c069933a4cf83948f297cb151ff0  sample.exe' | sha256sum -c -
+          cp ../scripts/owned-window.py .
       - name: Check sample identity on Windows
         run: python stage/owned-window.py stage/wininspectd.exe
   wine:
-    needs: native
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          github-token: ${{ github.token }}
+          run-id: 52507986167
           name: owned-fixture
           path: stage
       - name: Verify identical daemon
         working-directory: stage
-        run: sed -i 's/\r$//' SHA256SUMS && sha256sum --check SHA256SUMS && echo '0d60cefc6c3f05a094c9a36ea92509ed15f980a30f4f911ba4bd3c3df420e0eb  wininspectd.exe' | sha256sum -c -
+        run: |
+          echo '0d60cefc6c3f05a094c9a36ea92509ed15f980a30f4f911ba4bd3c3df420e0eb  wininspectd.exe' | sha256sum -c -
+          echo '31398d17ed84a2f2d57928508cc7f53eb4f1c069933a4cf83948f297cb151ff0  sample.exe' | sha256sum -c -
+          cp ../scripts/owned-window.py .
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: SemperSupra/WineBot
