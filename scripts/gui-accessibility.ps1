@@ -34,6 +34,7 @@ try {
     }
     $main = $app.MainWindowHandle
     if ((Read-Control $main).Current.ClassName -ne 'WinInspectGUI') { throw 'Unexpected GUI' }
+    if (!$app.WaitForInputIdle(5000)) { throw 'GUI did not become idle' }
     $connect = [OwnedGui]::GetDlgItem($main,601)
     $find = [OwnedGui]::GetDlgItem($main,602)
     foreach ($row in @(@(711,'Connect','Find'),@(712,'Verbinden','Suchen'),@(713,'เชื่อมต่อ','ค้นหา'),@(711,'Connect','Find'))) {
@@ -42,6 +43,10 @@ try {
         if (![OwnedGui]::SendMessageTimeoutW($main,273,[IntPtr]($row[0]),0,2,3000,[ref]$result)) { throw 'Language change timed out' }
         $button = Read-Control $connect
         $edit = Read-Control $find
+        foreach ($control in @($button,$edit)) {
+            $state = $control.Current
+            Write-Host "Control $($state.AutomationId) name=$($state.Name) type=$($state.ControlType.ProgrammaticName) enabled=$($state.IsEnabled) keyboard=$($state.IsKeyboardFocusable) offscreen=$($state.IsOffscreen)"
+        }
         foreach ($control in @($button,$edit)) {
             if (!$control.Current.IsEnabled -or !$control.Current.IsKeyboardFocusable -or $control.Current.IsOffscreen) {
                 throw 'Expected visible, enabled and focusable controls'
