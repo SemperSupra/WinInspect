@@ -1,0 +1,86 @@
+name: Portable x64 clients over mutual TLS
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/portable-check.yml'
+      - 'scripts/portable-check.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52507986167
+          name: owned-fixture
+          path: stage
+      - name: Verify inputs and compile both portable clients
+        shell: pwsh
+        run: |
+          $digest = (Get-FileHash stage/wininspectd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne '0d60cefc6c3f05a094c9a36ea92509ed15f980a30f4f911ba4bd3c3df420e0eb') { throw 'Unexpected daemon' }
+          Write-Host "Daemon SHA256 $digest"
+          if ((Get-FileHash stage/sample.exe).Hash -ne '31398d17ed84a2f2d57928508cc7f53eb4f1c069933a4cf83948f297cb151ff0') { throw 'Unexpected fixture' }
+          $env:GOTOOLCHAIN = 'go1.26.2'
+          $env:CGO_ENABLED = '0'
+          $env:GOARCH = 'amd64'
+          $env:GOWORK = 'off'
+          $env:GOOS = 'windows'
+          go build -C source/clients/portable -trimpath -buildvcs=false -o ../../../stage/portable.exe
+          if ($LASTEXITCODE) { throw 'Windows portable build' }
+          $env:GOOS = 'linux'
+          go build -C source/clients/portable -trimpath -buildvcs=false -o ../../../stage/portable
+          if ($LASTEXITCODE) { throw 'Linux portable build' }
+          Copy-Item scripts/portable-check.py stage/portable-check.py
+          Get-ChildItem stage -File | Where-Object Name -ne 'SHA256SUMS' | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "Fixture $($_.Name) SHA256 $hash"
+            "$hash  $($_.Name)"
+          } | Set-Content stage/SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: portable-fixture
+          path: stage/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Check portable client on Windows
+        run: python stage/portable-check.py stage/wininspectd.exe
+  wine:
+    needs: native
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: portable-fixture
+          path: stage
+      - name: Verify identical daemon
+        working-directory: stage
+        run: sed -i 's/\r$//' SHA256SUMS && sha256sum --check SHA256SUMS && echo '0d60cefc6c3f05a094c9a36ea92509ed15f980a30f4f911ba4bd3c3df420e0eb  wininspectd.exe' | sha256sum -c -
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/WineBot
+          ref: 0cf871999c35361779c200d811357ae7740a57bc
+          path: runtime
+          persist-credentials: false
+      - name: Build pinned public Wine 11 environment
+        working-directory: runtime
+        run: bash scripts/ci/build-wine11-base.sh
+      - name: Check portable client on Wine
+        run: |
+          chmod +x stage/portable
+          timeout -k 10 240 docker run --init --rm --network none --cap-drop ALL --user winebot \
+            -v "$PWD/stage:/fixture:ro" --entrypoint /bin/bash winebot-base:wine11-ci -ec '
+              scratch=$(mktemp -d)
+              export HOME="$scratch" WINEPREFIX="$scratch/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+              wine --version | grep -E "^wine-(1[1-9]|[2-9][0-9])[.]"
+              xvfb-run -a python3 /fixture/portable-check.py /fixture/wininspectd.exe
+            '
