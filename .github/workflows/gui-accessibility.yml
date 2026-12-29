@@ -1,4 +1,4 @@
-name: Owned GUI connection and recovery
+name: Owned GUI selection and property recovery
 on:
   pull_request:
     paths:
