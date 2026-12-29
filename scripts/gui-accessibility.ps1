@@ -38,6 +38,75 @@ int wmain(int argc, wchar_t **argv) {
   if(FAILED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&client)))) return 12;
   ComPtr<IUIAutomationElement> item;
   if(FAILED(client->ElementFromHandle(h,&item))) return 13;
+  if (!wcscmp(argv[3],L"journey")) {
+    HWND tree = nullptr;
+    EnumChildWindows(h,[](HWND child, LPARAM data)->BOOL {
+      wchar_t cls[64]{};
+      GetClassNameW(child,cls,64);
+      if (GetDlgCtrlID(child)==101 && !wcscmp(cls,L"SysTreeView32")) {
+        *reinterpret_cast<HWND*>(data)=child;
+        return FALSE;
+      }
+      return TRUE;
+    },reinterpret_cast<LPARAM>(&tree));
+    HWND indicator=FindWindowExW(h,nullptr,L"Static",_wtoi(argv[4]) ? L"Local observation received" : L"No verified connection");
+    DWORD owner=0;
+    if(!indicator || !tree || !IsWindowEnabled(tree) || !GetWindowThreadProcessId(tree,&owner) || owner!=pid) return 20;
+    ComPtr<IUIAutomationElement> root;
+    ComPtr<IUIAutomationCondition> any;
+    ComPtr<IUIAutomationElementArray> rows;
+    if(FAILED(client->ElementFromHandle(tree,&root)) || FAILED(client->CreateTrueCondition(&any)) ||
+       FAILED(root->FindAll(TreeScope_Descendants,any.Get(),&rows)) || !rows) return 21;
+    ComPtr<IUIAutomationElement> sampleRow;
+    int count=0, matches=0;
+    if(FAILED(rows->get_Length(&count))) return 22;
+    for(int i=0;i<count;++i) {
+      ComPtr<IUIAutomationElement> row;
+      BSTR label=nullptr;
+      if(FAILED(rows->GetElement(i,&row)) || FAILED(row->get_CurrentName(&label))) return 23;
+      if(label && wcsstr(label,L"WinInspect sample 73")) { ++matches; sampleRow=row; }
+      SysFreeString(label);
+    }
+    if(matches!=_wtoi(argv[4])) return 24;
+    HWND grid=nullptr;
+    EnumChildWindows(h,[](HWND child, LPARAM data)->BOOL {
+      wchar_t cls[64]{};
+      GetClassNameW(child,cls,64);
+      if(GetDlgCtrlID(child)==102 && !wcscmp(cls,L"SysListView32")) {
+        *reinterpret_cast<HWND*>(data)=child;
+        return FALSE;
+      }
+      return TRUE;
+    },reinterpret_cast<LPARAM>(&grid));
+    if(!grid || !GetWindowThreadProcessId(grid,&owner) || owner!=pid) return 25;
+    DWORD_PTR n=0;
+    constexpr UINT countMessage=0x1004; // LVM_GETITEMCOUNT
+    if(!SendMessageTimeoutW(grid,countMessage,0,0,SMTO_ABORTIFHUNG,2000,&n)) return 26;
+    if(!matches) return n==0 ? 0 : 27;
+    ComPtr<IUIAutomationSelectionItemPattern> select;
+    if(FAILED(sampleRow->GetCurrentPatternAs(UIA_SelectionItemPatternId,IID_PPV_ARGS(&select))) ||
+       !select || FAILED(select->Select())) return 28;
+    ComPtr<IUIAutomationElement> properties;
+    if(FAILED(client->ElementFromHandle(grid,&properties))) return 29;
+    for(int attempt=0;attempt<12;++attempt) {
+      Sleep(100);
+      if(!SendMessageTimeoutW(grid,countMessage,0,0,SMTO_ABORTIFHUNG,2000,&n)) return 30;
+      if(!n) continue;
+      ComPtr<IUIAutomationElementArray> cells;
+      if(FAILED(properties->FindAll(TreeScope_Descendants,any.Get(),&cells)) || !cells) return 31;
+      int length=0;
+      if(FAILED(cells->get_Length(&length))) return 32;
+      for(int i=0;i<length;++i) {
+        ComPtr<IUIAutomationElement> cell;
+        BSTR value=nullptr;
+        if(FAILED(cells->GetElement(i,&cell)) || FAILED(cell->get_CurrentName(&value))) return 33;
+        bool title=value && !wcscmp(value,L"WinInspect sample 73");
+        SysFreeString(value);
+        if(title) return 0;
+      }
+    }
+    return n ? 34 : 35;
+  }
   CONTROLTYPEID type = 0;
   BOOL enabled = FALSE, keyboard = FALSE, off = TRUE, focus = FALSE;
   BSTR name = nullptr;
@@ -105,7 +174,9 @@ function Read-Control([IntPtr] $Handle) {
     if ($app.HasExited -or $ownerId -ne $app.Id) { throw 'Fixture owner changed' }
     return [Windows.Automation.AutomationElement]::FromHandle($Handle)
 }
-$app = Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'WinInspect/wininspect-gui.exe') -WorkingDirectory (Join-Path $env:LOCALAPPDATA 'WinInspect') -PassThru
+$root = if ($env:WI_TEST_INSTALLED -eq '1') { Join-Path $env:LOCALAPPDATA 'WinInspect' } else { (Resolve-Path stage).Path }
+$sampleRoot = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))).FullName
+$app = Start-Process -FilePath (Join-Path $root 'wininspect-gui.exe') -WorkingDirectory $root -PassThru
 try {
     for ($i=0; $i -lt 100; $i++) {
         $app.Refresh()
@@ -133,6 +204,45 @@ try {
         & $tool ($find.ToInt64()) $app.Id $row[2] 50004
         if ($LASTEXITCODE) { throw "Find UIA check failed: $LASTEXITCODE" }
         Write-Host "PASS accessible controls and Tab from Connect to Find for menu $($row[0])"
+    }
+    function Assert-Journey([int]$Expected) {
+        [void](Read-Control $main)
+        $result = [IntPtr]::Zero
+        if (![OwnedGui]::SendMessageTimeoutW($main,273,[IntPtr]601,0,2,3000,[ref]$result)) { throw 'Connect timeout' }
+        for ($i=0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 300
+            & $tool ($main.ToInt64()) $app.Id journey $Expected
+            if ($LASTEXITCODE -eq 0) { return }
+        }
+        throw "Indicator or owned tree mismatch: $LASTEXITCODE"
+    }
+    function Start-Fixture {
+        $p = Start-Process -FilePath (Join-Path $root 'wininspectd.exe') -WorkingDirectory $root -ArgumentList '--no-config --headless --read-only --no-clipboard --no-discovery --no-mdns --bind 127.0.0.1 --ipv4 --port 0' -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP/fixture-out" -RedirectStandardError "$env:RUNNER_TEMP/fixture-err" -PassThru
+        Start-Sleep -Seconds 2
+        if ($p.HasExited) { throw "Daemon exited $($p.ExitCode)" }
+        return $p
+    }
+    cmd.exe /c "call `"$vcvars`" && cl.exe /nologo /MT scripts\sample.c /Fe:`"$sampleRoot\sample.exe`" user32.lib"
+    if ($LASTEXITCODE) { throw 'Sample build failed' }
+    $sample = Start-Process -FilePath (Join-Path $sampleRoot 'sample.exe') -WorkingDirectory $sampleRoot -PassThru
+    $daemon = $null
+    try {
+        $daemon = Start-Fixture
+        if ($sample.HasExited -or !(Test-Path (Join-Path $sampleRoot 'owner.txt'))) { throw 'Missing sample' }
+        Assert-Journey 1
+        Write-Host 'PASS Connect and UIA selection show owned sample title in properties'
+        $daemon.Kill()
+        if (!$daemon.WaitForExit(5000)) { throw 'Stop failed' }
+        Assert-Journey 0
+        Write-Host 'PASS refresh clears stale sample and property rows and shows disconnection'
+        $daemon = Start-Fixture
+        Assert-Journey 1
+        if ($sample.HasExited -or $daemon.HasExited) { throw 'Unexpected exit' }
+        Write-Host 'PASS reconnect and reselection restore owned properties'
+    } finally {
+        foreach ($p in @($daemon,$sample)) {
+            if ($p -and !$p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
+        }
     }
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'GUI did not close normally' }
     Write-Host 'PASS clean exit'

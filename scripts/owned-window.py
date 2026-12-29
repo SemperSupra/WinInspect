@@ -59,21 +59,26 @@ def check(exe, hwnd, pid):
             "-subj", "/CN=smoke-root", "-keyout", "ca.key", "-out", "ca.pem",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-    for role in ("server", "client"):
+    for role in ("server", "client", "replacement"):
         openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + role,
                 "-keyout", role + ".key", "-out", role + ".csr")
         Path("ext").write_text("basicConstraints=critical,CA:FALSE\n"
                                "keyUsage=critical,digitalSignature\n"
                                "subjectAltName=DNS:smoke.test\n"
-                               "extendedKeyUsage=" + role + "Auth\n", encoding="ascii")
+                               "extendedKeyUsage=" + ("server" if role == "server" else "client") + "Auth\n", encoding="ascii")
         openssl("x509", "-req", "-in", role + ".csr", "-days", "1", "-CA", "ca.pem",
                 "-CAkey", "ca.key", "-CAcreateserial", "-extfile", "ext", "-out", role + ".pem")
-    der = ssl.PEM_cert_to_DER_cert(Path("client.pem").read_text())
+    exercise(exe, hwnd, pid, "client")
+    exercise(exe, hwnd, pid, "replacement")
+
+
+def exercise(exe, hwnd, pid, identity):
+    der = ssl.PEM_cert_to_DER_cert(Path(identity + ".pem").read_text())
     Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_verify_locations("ca.pem")
-    ctx.load_cert_chain("client.pem", "client.key")
+    ctx.load_cert_chain(identity + ".pem", identity + ".key")
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         endpoint = reserve.getsockname()
@@ -94,6 +99,21 @@ def check(exe, hwnd, pid):
                 if time.monotonic() > until:
                     raise TimeoutError("daemon readiness")
                 time.sleep(0.2)
+        if identity == "replacement":
+            old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            old.minimum_version = old.maximum_version = ssl.TLSVersion.TLSv1_3
+            old.load_verify_locations("ca.pem")
+            old.load_cert_chain("client.pem", "client.key")
+            with raw, old.wrap_socket(raw, server_hostname="smoke.test") as retired:
+                try:
+                    if retired.recv(1):
+                        raise RuntimeError("retired client received application data")
+                except (ConnectionResetError, ssl.SSLEOFError):
+                    pass
+            if proc.poll() is not None:
+                raise RuntimeError("listener exited")
+            print("PASS retired same-CA client closed before hello")
+            raw = socket.create_connection(endpoint, timeout=3)
         with raw, ctx.wrap_socket(raw, server_hostname="smoke.test") as peer:
             hello = receive(peer)
             if hello.get("type") != "hello" or hello.get("version") != "0.4.0":
@@ -131,7 +151,7 @@ def check(exe, hwnd, pid):
                         raise ValueError("missing result at " + rid)
                 elif reply.get("error", {}).get("code") != "E_ACCESS_DENIED" or "result" in reply:
                     raise ValueError("expected scoped denial at " + rid)
-                print("PASS", rid, method, "allowed" if allowed else "denied")
+                print("PASS", identity, rid, method, "allowed" if allowed else "denied")
     finally:
         if proc.poll() is None:
             proc.kill()
