@@ -1,0 +1,67 @@
+#Requires -Version 7.0
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class OwnedGui {
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr key, IntPtr arg);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr key, IntPtr arg, uint flags, uint ms, out IntPtr result);
+}
+'@
+function Read-Control([IntPtr] $Handle) {
+    $ownerId = [uint32]0
+    [void][OwnedGui]::GetWindowThreadProcessId($Handle, [ref]$ownerId)
+    if ($app.HasExited -or $ownerId -ne $app.Id) { throw 'Fixture owner changed' }
+    return [Windows.Automation.AutomationElement]::FromHandle($Handle)
+}
+function Wait-Focus([IntPtr] $Handle) {
+    for ($i=0; $i -lt 40; $i++) {
+        if ((Read-Control $Handle).Current.HasKeyboardFocus) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Expected UIA keyboard focus was not observed'
+}
+$app = Start-Process -FilePath (Resolve-Path stage/wininspect-gui.exe).Path -WorkingDirectory (Resolve-Path stage).Path -PassThru
+try {
+    for ($i=0; $i -lt 100; $i++) {
+        $app.Refresh()
+        if ($app.MainWindowHandle -ne 0) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $main = $app.MainWindowHandle
+    if ((Read-Control $main).Current.ClassName -ne 'WinInspectGUI') { throw 'Unexpected GUI' }
+    $connect = [OwnedGui]::GetDlgItem($main,601)
+    $find = [OwnedGui]::GetDlgItem($main,602)
+    foreach ($row in @(@(711,'Connect','Find'),@(712,'Verbinden','Suchen'),@(713,'เชื่อมต่อ','ค้นหา'),@(711,'Connect','Find'))) {
+        $result = [IntPtr]::Zero
+        [void](Read-Control $main)
+        if (![OwnedGui]::SendMessageTimeoutW($main,273,[IntPtr]($row[0]),0,2,3000,[ref]$result)) { throw 'Language change timed out' }
+        $button = Read-Control $connect
+        $edit = Read-Control $find
+        foreach ($control in @($button,$edit)) {
+            if (!$control.Current.IsEnabled -or !$control.Current.IsKeyboardFocusable -or $control.Current.IsOffscreen) {
+                throw 'Expected visible, enabled and focusable controls'
+            }
+        }
+        if ($button.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
+            $edit.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) { throw 'Unexpected control type' }
+        if (!$button.Current.Name.Contains($row[1]) -or !$edit.Current.Name.Contains($row[2])) {
+            throw "UIA label mismatch for menu $($row[0])"
+        }
+        Write-Host "PASS accessible controls for menu $($row[0])"
+        $button.SetFocus()
+        Wait-Focus $connect
+        if (![OwnedGui]::PostMessageW($connect,256,9,1)) { throw 'Cannot post Tab to fixture' }
+        Wait-Focus $find
+        Write-Host "PASS Tab from Connect to Find for menu $($row[0])"
+    }
+    if (!$app.CloseMainWindow() -or !$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'GUI did not close normally' }
+    Write-Host 'PASS clean exit'
+} finally {
+    if (!$app.HasExited) { $app.Kill() }
+    $app.Dispose()
+}

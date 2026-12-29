@@ -1,0 +1,35 @@
+name: Owned GUI accessibility checks
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/gui-accessibility.yml'
+      - 'scripts/gui-accessibility.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52261947592
+          name: wininspect-public-projection-52261947592-1
+          path: build
+      - name: Verify published fixture
+        shell: bash
+        working-directory: build
+        run: |
+          sed -i 's/\r$//' SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          grep -F 'Release/wininspect-gui.exe' SHA256SUMS.txt
+          mkdir ../stage
+          cp Release/wininspect-gui.exe ../stage/
+      - name: Exercise only the disconnected GUI
+        shell: pwsh
+        run: ./scripts/gui-accessibility.ps1
