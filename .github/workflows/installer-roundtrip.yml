@@ -1,4 +1,4 @@
-name: Installed integration and rollback
+name: Installed rotation, GUI properties and rollback
 on:
   pull_request:
     paths:
@@ -204,9 +204,12 @@ jobs:
             if ($LASTEXITCODE) { throw 'Installed daemon failed' }
           } catch { Write-Warning $_; $failed += 'daemon' }
           try {
+            $env:WI_TEST_INSTALLED = '1'
             pwsh -NoProfile -File scripts/gui-accessibility.ps1
             if ($LASTEXITCODE) { throw 'Installed GUI failed' }
           } catch { Write-Warning $_; $failed += 'GUI' }
+          if ((Read-Payload $dir) -join ',' -cne ((Read-Payload source/dist/staging) -join ',')) { $failed += 'post-test payload mismatch' }
+          else { Write-Host 'PASS three installed payloads unchanged after exercises' }
           Invoke-Fixture $old
           Assert-Version 'v0.4.4' 'v0.4.0'
           if ((Read-Payload $dir) -join ',' -cne ($original -join ',')) { throw 'Restore payload mismatch' }
