@@ -65,9 +65,14 @@ def exercise(root, stack):
         page = browser.new_page(service_workers="block")
         page.set_default_timeout(8000)
         admitted = True
+        held = []
+        delay = False
         def local(route):
             if not route.request.url.startswith(origin + "/") or route.request.method != "GET":
                 return route.abort()
+            if delay and route.request.url == origin + "/api/v1/windows":
+                held.append(route)
+                return
             headers = dict(route.request.headers)
             if admitted:
                 headers["authorization"] = "Bearer " + token
@@ -103,6 +108,54 @@ def exercise(root, stack):
         require(sum(int(row, 0) == hwnd for row in page.locator("#windowList code").all_text_contents()) == 1,
                 "recovery sample count")
         require(sample.poll() is None and daemon.poll() is None, "premature exit")
+        labels = {
+            "en": ("Inspect windows", "Cancel window inspection", "Observation cancelled."),
+            "de": ("Fenster untersuchen", "Fensterprüfung abbrechen", "Beobachtung abgebrochen."),
+            "th": ("ตรวจสอบหน้าต่าง", "ยกเลิกการตรวจสอบหน้าต่าง", "ยกเลิกการสังเกตการณ์แล้ว"),
+        }
+        ax = page.context.new_cdp_session(page)
+        def key(key_name, selector):
+            page.keyboard.press(key_name)
+            page.wait_for_function("s => document.activeElement.matches(s)", arg=selector)
+
+        for index, (lang, (inspect, cancel, notice)) in enumerate(labels.items()):
+            # A fresh document resets focus and the skip-link fragment.
+            page.goto(origin + "/dashboard")
+            page.reload()
+            key("Tab", "#language")
+            page.keyboard.press("Home")
+            for _ in range(index):
+                page.keyboard.press("ArrowDown")
+            require(page.locator("html").get_attribute("lang") == lang, "keyboard language")
+            key("Tab", ".skip")
+            key("Enter", "#windowsHeading")
+            key("Tab", "#list")
+            page.keyboard.press("Space")
+            page.wait_for_selector("#windowList li")
+            delay = True
+            with page.expect_request(origin + "/api/v1/windows"):
+                page.keyboard.press("Enter")
+            key("Tab", "#cancelWindows")
+            require(len(held) == 1 and page.locator("#windowList li").count() == 0,
+                    "pending observation")
+            nodes = ax.send("Accessibility.getFullAXTree")["nodes"]
+            buttons = [n.get("name", {}).get("value") for n in nodes
+                       if n.get("role", {}).get("value") == "button" and not n["ignored"]]
+            require(buttons.count(inspect) == buttons.count(cancel) == 1, "accessible names")
+            require(sum(n.get("role", {}).get("value") == "status" and not n["ignored"]
+                        for n in nodes) == 2, "status regions")
+            key("Space", "#list")
+            require(page.locator("#windowStatus").inner_text().startswith(notice),
+                    "cancellation notice")
+            require(page.locator("#windowResults").get_attribute("aria-busy") == "false"
+                    and page.locator("#cancelWindows").is_hidden(), "cancel reset")
+            held.pop().abort()
+            delay = False
+            page.keyboard.press("Enter")
+            page.wait_for_selector("#windowList li")
+            require(sum(int(row, 0) == hwnd for row in page.locator("#windowList code").all_text_contents()) == 1,
+                    "keyboard retry")
+            print("PASS keyboard skip, AX names, cancel, focus return and retry", lang, flush=True)
         browser.close()
         print("PASS denial clears results and recovery restores sample")
 
