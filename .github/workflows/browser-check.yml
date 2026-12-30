@@ -1,0 +1,25 @@
+name: Live browser observation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/browser-check.yml'
+      - 'scripts/browser-check.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  browser:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52507986167
+          name: owned-fixture
+          path: stage
+      - run: python -m pip install --disable-pip-version-check --only-binary=:all: playwright==1.56.0
+      - run: python scripts/browser-check.py
