@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/win11-arm-gui.yml'
+      - 'scripts/gui-accessibility.ps1'
 permissions:
   contents: read
   actions: read
