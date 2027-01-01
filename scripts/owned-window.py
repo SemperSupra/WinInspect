@@ -45,9 +45,7 @@ def run(exe):
         hwnd, pid = map(int, Path("owner.txt").read_text().split())
         if hwnd <= 0 or pid <= 0:
             raise RuntimeError("invalid owner")
-        check(exe, hwnd, pid)
-        if window.poll() is not None:
-            raise RuntimeError("sample stopped early")
+        check(exe, hwnd, pid, window)
     finally:
         if window.poll() is None:
             window.kill()
@@ -69,7 +67,7 @@ def issue():
         openssl("x509", "-req", "-in", role + ".csr", "-days", "1", "-CA", "ca.pem",
                 "-CAkey", "ca.key", "-CAcreateserial", "-extfile", "ext", "-out", role + ".pem")
 
-def check(exe, hwnd, pid):
+def check(exe, hwnd, pid, window):
     issue()
     exercise(exe, hwnd, pid, "client")
     exercise(exe, hwnd, pid, "replacement", drift=True)
@@ -81,7 +79,7 @@ def check(exe, hwnd, pid):
     issue()
     if Path("previous.pem").read_bytes() == Path("ca.pem").read_bytes():
         raise RuntimeError("issuer unchanged")
-    exercise(exe, hwnd, pid, "client", rollover=True)
+    exercise(exe, hwnd, pid, "client", rollover=True, window=window)
     print("PASS issuer change and fresh identity recovery")
 
 
@@ -153,7 +151,61 @@ def check_policy_change(peer, endpoint, ctx, proc):
     print("PASS restoring policy bytes did not reopen admission before restart")
 
 
-def exercise(exe, hwnd, pid, identity, rollover=False, drift=False):
+def check_target_loss(peer, window, hwnd, pid):
+    def call(rid, method, **extra):
+        data = json.dumps({"id": rid, "method": method,
+                           "params": {"protocol_version": "0.4.0", **extra}}).encode()
+        peer.sendall(struct.pack("!I", len(data)) + data)
+        reply = receive(peer)
+        if reply.get("id") != rid:
+            raise RuntimeError("uncorrelated response")
+        return reply
+
+    def listed(rid, target, count):
+        reply = call(rid, "window.listTop")
+        if reply.get("ok") is not True or not isinstance(reply.get("result"), list):
+            raise RuntimeError("missing window observation")
+        if sum(int(w["hwnd"], 0) == target for w in reply["result"]) != count:
+            raise RuntimeError("window membership mismatch")
+
+    if window.poll() is not None:
+        raise RuntimeError("sample stopped early")
+    window.kill()
+    window.wait(timeout=10)
+    listed("gone", hwnd, 0)
+    stale = call("old", "window.getInfo", hwnd=hex(hwnd))
+    if (stale.get("ok") is not False or "result" in stale
+            or stale.get("error", {}).get("code") != "E_BAD_HWND"):
+        raise RuntimeError("expected rejection of closed window")
+    print("PASS exited sample absent and stale handle refused", flush=True)
+
+    Path("owner.txt").unlink()
+    second = subprocess.Popen(window.args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 15
+        while not Path("owner.txt").is_file():
+            if second.poll() is not None or time.monotonic() >= until:
+                raise RuntimeError("replacement unavailable")
+            time.sleep(.1)
+        handle, owner = map(int, Path("owner.txt").read_text().split())
+        if handle <= 0 or owner <= 0 or owner == pid or (os.name == "nt" and owner != second.pid):
+            raise RuntimeError("replacement ownership")
+        listed("new-list", handle, 1)
+        reply = call("new-detail", "window.getInfo", hwnd=hex(handle))
+        info = reply.get("result")
+        if (reply.get("ok") is not True or not isinstance(info, dict)
+                or int(info["hwnd"], 0) != handle or info.get("pid") != owner
+                or info.get("title") != "WinInspect sample 73" or second.poll() is not None):
+            raise RuntimeError("replacement identity mismatch")
+        print("PASS same-title replacement owner verified on original session",
+              "handle reused" if handle == hwnd else "distinct handle")
+    finally:
+        if second.poll() is None:
+            second.kill()
+        second.wait(timeout=10)
+
+
+def exercise(exe, hwnd, pid, identity, rollover=False, drift=False, window=None):
     der = ssl.PEM_cert_to_DER_cert(Path(identity + ".pem").read_text())
     Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
     if rollover:
@@ -243,6 +295,8 @@ def exercise(exe, hwnd, pid, identity, rollover=False, drift=False):
                 elif reply.get("error", {}).get("code") != "E_ACCESS_DENIED" or "result" in reply:
                     raise ValueError("expected scoped denial at " + rid)
                 print("PASS", identity, rid, method, "allowed" if allowed else "denied")
+            if window is not None:
+                check_target_loss(peer, window, hwnd, pid)
             if drift:
                 check_policy_change(peer, endpoint, ctx, proc)
     finally:
