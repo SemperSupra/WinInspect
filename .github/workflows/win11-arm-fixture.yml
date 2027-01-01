@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/win11-arm-fixture.yml'
+      - 'scripts/owned-window.py'
 permissions:
   contents: read
   actions: read
