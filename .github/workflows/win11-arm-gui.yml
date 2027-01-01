@@ -1,0 +1,69 @@
+name: Windows 11 ARM host x64 GUI observation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/win11-arm-gui.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  win11-arm-gui:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52261947592
+          name: wininspect-public-projection-52261947592-1
+          path: build
+      - name: Confirm Windows 11 ARM64 host and exact x64 GUI and daemon
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+          $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          if ($env:RUNNER_ARCH -ne 'ARM64' -or $arch -ne 'Arm64' -or $os.Caption -notmatch 'Windows 11') {
+            throw 'Unexpected host architecture or OS'
+          }
+          Write-Host "HOST_OS=$($os.Caption) VERSION=$($os.Version) ARCH=$arch"
+          New-Item -ItemType Directory -Path stage -ErrorAction Stop | Out-Null
+          $pins = @{
+            'wininspect-gui.exe' = '257418f46044f9e281a4868a66d56a37a5e7c61d76638f1eab922de2be78bab0'
+            'wininspectd.exe' = '5de12c36370d04c7fa763b7b91ed1e77ce1edd124e342959a49cbedc8596c7b7'
+          }
+          foreach ($name in $pins.Keys) {
+            $path = Join-Path (Join-Path $PWD 'build/Release') $name
+            $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $pins[$name]) { throw 'Fixture digest mismatch' }
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($path))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header' }
+              $reader.BaseStream.Position = 0x3c
+              $offset = $reader.ReadUInt32()
+              if ($offset -gt ($reader.BaseStream.Length - 6)) { throw 'Invalid PE offset' }
+              $reader.BaseStream.Position = $offset
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+                throw 'Expected x64 PE'
+              }
+            } finally { $reader.Dispose() }
+            Copy-Item -LiteralPath $path -Destination stage/ -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath (Join-Path stage $name) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$name]) {
+              throw 'Stage digest mismatch'
+            }
+            Write-Host "PASS $name digest and IMAGE_FILE_MACHINE_AMD64"
+          }
+      - name: Observe existing owned GUI and native UIA test
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Preinstalled vswhere unavailable' }
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Preinstalled x64 synthetic test toolchain unavailable' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'Preinstalled x64 compiler environment unavailable' }
+          ./scripts/gui-accessibility.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Owned GUI observation failed' }
+          'Windows 11 ARM64 host, x64 pinned GUI and daemon, automated owned UIA compatibility only.' >> $env:GITHUB_STEP_SUMMARY
