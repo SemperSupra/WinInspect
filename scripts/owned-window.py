@@ -54,7 +54,7 @@ def run(exe):
         window.wait(timeout=10)
 
 
-def check(exe, hwnd, pid):
+def issue():
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-subj", "/CN=smoke-root", "-keyout", "ca.key", "-out", "ca.pem",
             "-addext", "basicConstraints=critical,CA:TRUE",
@@ -68,13 +68,59 @@ def check(exe, hwnd, pid):
                                "extendedKeyUsage=" + ("server" if role == "server" else "client") + "Auth\n", encoding="ascii")
         openssl("x509", "-req", "-in", role + ".csr", "-days", "1", "-CA", "ca.pem",
                 "-CAkey", "ca.key", "-CAcreateserial", "-extfile", "ext", "-out", role + ".pem")
+
+def check(exe, hwnd, pid):
+    issue()
     exercise(exe, hwnd, pid, "client")
     exercise(exe, hwnd, pid, "replacement")
+    for src, dst in (("ca.pem", "previous.pem"), ("replacement.pem", "old.pem"),
+                     ("replacement.key", "old.key")):
+        Path(src).rename(dst)
+    issue()
+    if Path("previous.pem").read_bytes() == Path("ca.pem").read_bytes():
+        raise RuntimeError("issuer unchanged")
+    exercise(exe, hwnd, pid, "client", rollover=True)
+    print("PASS issuer change and fresh identity recovery")
 
 
-def exercise(exe, hwnd, pid, identity):
+def check_issuer(raw, endpoint):
+    stale = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    stale.minimum_version = stale.maximum_version = ssl.TLSVersion.TLSv1_3
+    stale.load_verify_locations("previous.pem")
+    stale.load_cert_chain("client.pem", "client.key")
+    with raw:
+        try:
+            with stale.wrap_socket(raw, server_hostname="smoke.test"):
+                raise RuntimeError("previous root accepted new server")
+        except ssl.SSLCertVerificationError:
+            print("PASS previous root refused new server")
+
+    previous = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    previous.minimum_version = previous.maximum_version = ssl.TLSVersion.TLSv1_3
+    previous.load_verify_locations("ca.pem")
+    previous.load_cert_chain("old.pem", "old.key")
+    with socket.create_connection(endpoint, timeout=5) as conn:
+        try:
+            with previous.wrap_socket(conn, server_hostname="smoke.test") as peer:
+                if peer.recv(1):
+                    raise RuntimeError("retired issuer received application data")
+        except ssl.SSLError as exc:
+            if exc.reason not in {"TLSV1_ALERT_UNKNOWN_CA", "SSLV3_ALERT_BAD_CERTIFICATE",
+                                  "TLSV1_ALERT_DECRYPT_ERROR", "SSLV3_ALERT_CERTIFICATE_UNKNOWN"}:
+                raise
+            print("PASS previous client refused with TLS alert", exc.reason)
+        else:
+            raise RuntimeError("missing explicit certificate refusal")
+
+
+def exercise(exe, hwnd, pid, identity, rollover=False):
     der = ssl.PEM_cert_to_DER_cert(Path(identity + ".pem").read_text())
     Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
+    if rollover:
+        # Keep the prior leaf on the disposable list to isolate issuer validation.
+        old_der = ssl.PEM_cert_to_DER_cert(Path("old.pem").read_text())
+        with Path("roles.txt").open("a", encoding="ascii") as roles:
+            roles.write(hashlib.sha256(old_der).hexdigest() + " script\n")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_verify_locations("ca.pem")
@@ -99,6 +145,11 @@ def exercise(exe, hwnd, pid, identity):
                 if time.monotonic() > until:
                     raise TimeoutError("daemon readiness")
                 time.sleep(0.2)
+        if rollover:
+            check_issuer(raw, endpoint)
+            if proc.poll() is not None:
+                raise RuntimeError("listener exited after refusal")
+            raw = socket.create_connection(endpoint, timeout=5)
         if identity == "replacement":
             old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             old.minimum_version = old.maximum_version = ssl.TLSVersion.TLSv1_3
