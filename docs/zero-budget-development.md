@@ -19,7 +19,7 @@ This repository is public, so standard GitHub-hosted Actions used here do not co
 Assuming sibling private/public clones:
 
 ```powershell
-# In WinInspect-private, from a clean committed source tree
+# In the development checkout, from a clean committed source tree
 pwsh ./scripts/New-PublicSourceProjection.ps1 `
   -OutputRoot ../WinInspect-projection
 
@@ -30,7 +30,7 @@ pwsh ./scripts/Import-ProjectedSource.ps1 `
 
 Then review the public diff and commit only the generated `source/` and `.projection/` changes on a projection branch. Public CI performs the expensive build/test work.
 
-The generated projection contains no private Git history. The public manifest records the exact private source commit and hashes every projected file. The public importer validates the projection before modifying the checkout, refuses an unexpected Git remote or dirty projection state, and restores the previous clean projection if final validation fails.
+The generated projection contains no private Git history. The schema-v2 public manifest records the projection digest and each projected file's hash. Keep the mapping to the exact source commit in the private development repository. The public importer validates the projection before modifying the checkout, refuses an unexpected Git remote or dirty projection state, and restores the previous clean projection if final validation fails.
 
 ## While private hosted Actions are unavailable
 

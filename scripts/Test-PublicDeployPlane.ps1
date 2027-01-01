@@ -37,9 +37,10 @@ foreach ($file in $workflowFiles) {
         }
     }
 
+    if ($text -match '[a-z0-9._-]+-private') {
+        throw "Public deploy workflow contains a private repository marker: $($file.Name)"
+    }
     foreach ($forbidden in @(
-        'WinInspect-private',
-        'windows-package-foundry-private',
         'pull_request_target',
         'secrets.'
     )) {
