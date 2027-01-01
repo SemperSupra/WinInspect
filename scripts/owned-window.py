@@ -273,6 +273,65 @@ def check_overlapping_clients(peer, endpoint, hwnd, pid):
     print("PASS first connection survived peer close and certificate reconnect", flush=True)
 
 
+def check_pending_handshake(peer, endpoint, ctx):
+    """Single idle, uncompleted loopback handshake must not block an admitted read."""
+    def health(stream, rid):
+        data = json.dumps({"id": rid, "method": "daemon.health",
+                           "params": {"protocol_version": "0.4.0"}}).encode()
+        stream.sendall(struct.pack("!I", len(data)) + data)
+        reply = receive(stream)
+        if (reply.get("id") != rid or reply.get("ok") is not True
+                or not isinstance(reply.get("result"), dict)):
+            raise RuntimeError("expected correlated health while qualifying handshake")
+
+    def fresh_read(rid):
+        with socket.create_connection(endpoint, timeout=5) as raw:
+            with ctx.wrap_socket(raw, server_hostname="smoke.test") as other:
+                hello = receive(other)
+                if hello.get("type") != "hello" or hello.get("version") != "0.4.0":
+                    raise RuntimeError("unexpected admitted hello")
+                health(other, rid)
+
+    def pending(raw):
+        raw.settimeout(.2)
+        try:
+            raw.recv(1)
+        except socket.timeout:
+            return
+        raise RuntimeError("idle handshake not pending through read")
+
+    with socket.create_connection(endpoint, timeout=5) as idle:
+        started = time.monotonic()
+        pending(idle)
+        fresh_read("pending-admitted")
+        pending(idle)
+        overlap_ms = round((time.monotonic() - started) * 1000)
+        health(peer, "pending-existing")
+        print("PASS admitted read completed while one idle handshake remained pending",
+              "elapsed_ms", overlap_ms, flush=True)
+        # Published source describes a 5-second handshake budget. Allow bounded
+        # scheduling/observation slack, never an unbounded wait.
+        remaining = 8.0 - (time.monotonic() - started)
+        if remaining <= 0:
+            raise RuntimeError("handshake observation exceeded budget before closure")
+        idle.settimeout(remaining)
+        try:
+            if idle.recv(1):
+                raise RuntimeError("unexpected data on unauthenticated idle socket")
+        except ConnectionResetError:
+            pass
+        except socket.timeout as exc:
+            raise RuntimeError("idle handshake did not close within observation budget") from exc
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        if elapsed_ms > 8000:
+            raise RuntimeError("idle handshake closure exceeded observation budget")
+        print("PASS idle handshake closed without application data",
+              "elapsed_ms", elapsed_ms, flush=True)
+    health(peer, "pending-after-close")
+    fresh_read("pending-fresh")
+    print("PASS existing and fresh reads after pending handshake retired", flush=True)
+
+
 def exercise(exe, hwnd, pid, identity, rollover=False, drift=False, window=None):
     der = ssl.PEM_cert_to_DER_cert(Path(identity + ".pem").read_text())
     Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
@@ -369,6 +428,7 @@ def exercise(exe, hwnd, pid, identity, rollover=False, drift=False, window=None)
                 print("PASS", identity, rid, method, "allowed" if allowed else "denied")
             if window is not None:
                 check_overlapping_clients(peer, endpoint, hwnd, pid)
+                check_pending_handshake(peer, endpoint, ctx)
                 check_target_loss(peer, window, hwnd, pid)
             if drift:
                 check_policy_change(peer, endpoint, ctx, proc)
