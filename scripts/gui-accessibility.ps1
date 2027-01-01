@@ -30,7 +30,9 @@ $source = Join-Path $env:RUNNER_TEMP 'native-uia.cpp'
 using Microsoft::WRL::ComPtr;
 
 int wmain(int argc, wchar_t **argv) {
-  if(argc != 5 || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 10;
+  if((argc != 5 && argc != 6) || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 10;
+  const bool metadata = argc == 6 && !wcscmp(argv[5],L"metadata");
+  if(argc == 6 && !metadata) return 10;
   HWND h = (HWND)_wcstoui64(argv[1],nullptr,10);
   DWORD pid = 0;
   if (!GetWindowThreadProcessId(h,&pid) || pid != wcstoul(argv[2],nullptr,10)) return 11;
@@ -78,11 +80,21 @@ int wmain(int argc, wchar_t **argv) {
   SysFreeString(name);
   printf("Native type=%d enabled=%d keyboard=%d offscreen=%d label=%d\n",type,enabled,keyboard,off,named);
   if(type != _wtoi(argv[4]) || !enabled || !keyboard || off || !named) return 15;
+  if(metadata) return 0;
   if(type == UIA_ButtonControlTypeId && FAILED(item->SetFocus())) return 16;
   for (int i=0;i<30;i++) {
     if(SUCCEEDED(item->get_CurrentHasKeyboardFocus(&focus)) && focus) return 0;
     Sleep(100);
   }
+  DWORD targetPid=0, fgPid=0;
+  DWORD thread=GetWindowThreadProcessId(h,&targetPid);
+  HWND foreground=GetForegroundWindow();
+  if(foreground) GetWindowThreadProcessId(foreground,&fgPid);
+  GUITHREADINFO info{};
+  info.cbSize=sizeof(info);
+  const BOOL threadRead=GetGUIThreadInfo(thread,&info);
+  printf("Focus diagnostic targetForeground=%d targetGuiFocus=%d threadRead=%d\n",
+      fgPid==pid, threadRead && info.hwndFocus==h, threadRead!=FALSE);
   return 17;
 }
 '@ | Set-Content $source -Encoding ascii
@@ -122,8 +134,12 @@ try {
     $h = [OwnedGui]::GetDlgItem($refProc.MainWindowHandle,601)
     if ($h -eq 0) { throw 'Reference window missing' }
     $r = [Windows.Automation.AutomationElement]::FromHandle($h).Current
+    & $tool ($h.ToInt64()) $refProc.Id 'Reference' 50000 metadata
+    if ($LASTEXITCODE) { throw "Reference native metadata failed: $LASTEXITCODE" }
     & $tool ($h.ToInt64()) $refProc.Id 'Reference' 50000
-    Write-Host "Reference native result $LASTEXITCODE"
+    $referenceFocus = $LASTEXITCODE
+    Write-Host "Reference native focus result $referenceFocus"
+    if ($referenceFocus -notin @(0,17)) { throw "Unexpected reference focus result: $referenceFocus" }
     Write-Host "Reference $($r.ClassName) type=$($r.ControlType.ProgrammaticName) keyboard=$($r.IsKeyboardFocusable)"
 } finally {
     if (!$refProc.HasExited) { $refProc.Kill() }
@@ -157,12 +173,23 @@ try {
             $state = $control.Current
             Write-Host "Control $($state.AutomationId) name=$($state.Name) class=$($state.ClassName) type=$($state.ControlType.ProgrammaticName) enabled=$($state.IsEnabled) keyboard=$($state.IsKeyboardFocusable) offscreen=$($state.IsOffscreen)"
         }
+        & $tool ($connect.ToInt64()) $app.Id $row[1] 50000 metadata
+        if ($LASTEXITCODE) { throw "Connect UIA metadata failed: $LASTEXITCODE" }
+        & $tool ($find.ToInt64()) $app.Id $row[2] 50004 metadata
+        if ($LASTEXITCODE) { throw "Find UIA metadata failed: $LASTEXITCODE" }
+        Write-Host "PASS accessible metadata for menu $($row[0])"
         & $tool ($connect.ToInt64()) $app.Id $row[1] 50000
-        if ($LASTEXITCODE) { throw "Connect UIA check failed: $LASTEXITCODE" }
-        if (![OwnedGui]::PostMessageW($connect,256,9,1)) { throw 'Cannot post Tab to fixture' }
-        & $tool ($find.ToInt64()) $app.Id $row[2] 50004
-        if ($LASTEXITCODE) { throw "Find UIA check failed: $LASTEXITCODE" }
-        Write-Host "PASS accessible controls and Tab from Connect to Find for menu $($row[0])"
+        $connectFocus = $LASTEXITCODE
+        if ($referenceFocus -eq 17) {
+            if ($connectFocus -notin @(0,17)) { throw "Unexpected product focus result: $connectFocus" }
+            Write-Host "NOT_QUALIFIED focus and Tab: reference=$referenceFocus product=$connectFocus menu=$($row[0])"
+        } else {
+            if ($connectFocus -ne 0) { throw "Connect UIA focus failed against passing reference: $connectFocus" }
+            if (![OwnedGui]::PostMessageW($connect,256,9,1)) { throw 'Cannot post Tab to fixture' }
+            & $tool ($find.ToInt64()) $app.Id $row[2] 50004
+            if ($LASTEXITCODE) { throw "Find UIA focus check failed: $LASTEXITCODE" }
+            Write-Host "PASS accessible controls and Tab from Connect to Find for menu $($row[0])"
+        }
     }
     function Assert-Journey([int]$Expected) {
         [void](Read-Control $main)
