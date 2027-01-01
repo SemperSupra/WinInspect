@@ -205,14 +205,86 @@ def check_target_loss(peer, window, hwnd, pid):
         second.wait(timeout=10)
 
 
+def check_overlapping_clients(peer, endpoint, hwnd, pid):
+    """Two admitted read-only clients overlap; never exercise a real desktop action."""
+    def send(stream, rid, method, **extra):
+        data = json.dumps({"id": rid, "method": method,
+                           "params": {"protocol_version": "0.4.0", **extra}}).encode()
+        stream.sendall(struct.pack("!I", len(data)) + data)
+
+    def accepted(stream, rid):
+        reply = receive(stream)
+        if reply.get("id") != rid or reply.get("ok") is not True:
+            raise RuntimeError("expected correlated read success")
+        result = reply.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError("missing read result")
+        return result
+
+    def denied(stream, rid):
+        reply = receive(stream)
+        if (reply.get("id") != rid or reply.get("ok") is not False
+                or "result" in reply or reply.get("error", {}).get("code") != "E_ACCESS_DENIED"):
+            raise RuntimeError("expected correlated scoped denial")
+
+    def owned(info):
+        if (int(info["hwnd"], 0) != hwnd or info.get("pid") != pid
+                or info.get("title") != "WinInspect sample 73"):
+            raise RuntimeError("overlapping client owner mismatch")
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_verify_locations("ca.pem")
+    ctx.load_cert_chain("replacement.pem", "replacement.key")
+    with socket.create_connection(endpoint, timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname="smoke.test") as other:
+            hello = receive(other)
+            if hello.get("type") != "hello" or hello.get("version") != "0.4.0":
+                raise RuntimeError("unexpected second client hello")
+            # Deliberately reuse an ID on separate sockets; send both first.
+            send(peer, "overlap", "window.getInfo", hwnd=hex(hwnd))
+            send(other, "overlap", "window.getInfo", hwnd=hex(hwnd))
+            owned(accepted(peer, "overlap"))
+            owned(accepted(other, "overlap"))
+            send(other, "denial", "fixture.outOfScope")
+            send(peer, "denial", "daemon.health")
+            denied(other, "denial")
+            accepted(peer, "denial")
+            send(other, "recover", "daemon.health")
+            accepted(other, "recover")
+            send(peer, "bad-session", "daemon.health", session_id="")
+            send(other, "bad-session", "daemon.health")
+            denied(peer, "bad-session")
+            accepted(other, "bad-session")
+            print("PASS two overlapping certificate identities and per-socket denial/recovery", flush=True)
+    send(peer, "after-close", "daemon.health")
+    accepted(peer, "after-close")
+    with socket.create_connection(endpoint, timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname="smoke.test") as other:
+            hello = receive(other)
+            if hello.get("type") != "hello" or hello.get("version") != "0.4.0":
+                raise RuntimeError("unexpected reconnected client hello")
+            send(peer, "reopen", "daemon.health")
+            send(other, "reopen", "window.getInfo", hwnd=hex(hwnd))
+            accepted(peer, "reopen")
+            owned(accepted(other, "reopen"))
+    send(peer, "final-health", "daemon.health")
+    accepted(peer, "final-health")
+    print("PASS first connection survived peer close and certificate reconnect", flush=True)
+
+
 def exercise(exe, hwnd, pid, identity, rollover=False, drift=False, window=None):
     der = ssl.PEM_cert_to_DER_cert(Path(identity + ".pem").read_text())
     Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
     if rollover:
         # Keep the prior leaf on the disposable list to isolate issuer validation.
         old_der = ssl.PEM_cert_to_DER_cert(Path("old.pem").read_text())
+        second_der = ssl.PEM_cert_to_DER_cert(Path("replacement.pem").read_text())
+        if second_der in (der, old_der):
+            raise RuntimeError("expected distinct second certificate")
         with Path("roles.txt").open("a", encoding="ascii") as roles:
             roles.write(hashlib.sha256(old_der).hexdigest() + " script\n")
+            roles.write(hashlib.sha256(second_der).hexdigest() + " script\n")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_verify_locations("ca.pem")
@@ -296,6 +368,7 @@ def exercise(exe, hwnd, pid, identity, rollover=False, drift=False, window=None)
                     raise ValueError("expected scoped denial at " + rid)
                 print("PASS", identity, rid, method, "allowed" if allowed else "denied")
             if window is not None:
+                check_overlapping_clients(peer, endpoint, hwnd, pid)
                 check_target_loss(peer, window, hwnd, pid)
             if drift:
                 check_policy_change(peer, endpoint, ctx, proc)
