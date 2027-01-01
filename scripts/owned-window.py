@@ -54,7 +54,7 @@ def run(exe):
         window.wait(timeout=10)
 
 
-def check(exe, hwnd, pid):
+def issue():
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-subj", "/CN=smoke-root", "-keyout", "ca.key", "-out", "ca.pem",
             "-addext", "basicConstraints=critical,CA:TRUE",
@@ -68,13 +68,99 @@ def check(exe, hwnd, pid):
                                "extendedKeyUsage=" + ("server" if role == "server" else "client") + "Auth\n", encoding="ascii")
         openssl("x509", "-req", "-in", role + ".csr", "-days", "1", "-CA", "ca.pem",
                 "-CAkey", "ca.key", "-CAcreateserial", "-extfile", "ext", "-out", role + ".pem")
+
+def check(exe, hwnd, pid):
+    issue()
     exercise(exe, hwnd, pid, "client")
+    exercise(exe, hwnd, pid, "replacement", drift=True)
     exercise(exe, hwnd, pid, "replacement")
+    print("PASS original replacement read access restored after restart")
+    for src, dst in (("ca.pem", "previous.pem"), ("replacement.pem", "old.pem"),
+                     ("replacement.key", "old.key")):
+        Path(src).rename(dst)
+    issue()
+    if Path("previous.pem").read_bytes() == Path("ca.pem").read_bytes():
+        raise RuntimeError("issuer unchanged")
+    exercise(exe, hwnd, pid, "client", rollover=True)
+    print("PASS issuer change and fresh identity recovery")
 
 
-def exercise(exe, hwnd, pid, identity):
+def check_issuer(raw, endpoint):
+    stale = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    stale.minimum_version = stale.maximum_version = ssl.TLSVersion.TLSv1_3
+    stale.load_verify_locations("previous.pem")
+    stale.load_cert_chain("client.pem", "client.key")
+    with raw:
+        try:
+            with stale.wrap_socket(raw, server_hostname="smoke.test"):
+                raise RuntimeError("previous root accepted new server")
+        except ssl.SSLCertVerificationError:
+            print("PASS previous root refused new server")
+
+    previous = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    previous.minimum_version = previous.maximum_version = ssl.TLSVersion.TLSv1_3
+    previous.load_verify_locations("ca.pem")
+    previous.load_cert_chain("old.pem", "old.key")
+    with socket.create_connection(endpoint, timeout=5) as conn:
+        try:
+            with previous.wrap_socket(conn, server_hostname="smoke.test") as peer:
+                if peer.recv(1):
+                    raise RuntimeError("retired issuer received application data")
+        except ssl.SSLError as exc:
+            if exc.reason not in {"TLSV1_ALERT_UNKNOWN_CA", "SSLV3_ALERT_BAD_CERTIFICATE",
+                                  "TLSV1_ALERT_DECRYPT_ERROR", "SSLV3_ALERT_CERTIFICATE_UNKNOWN"}:
+                raise
+            print("PASS previous client refused with TLS alert", exc.reason)
+        else:
+            raise RuntimeError("missing explicit certificate refusal")
+
+
+def check_policy_change(peer, endpoint, ctx, proc):
+    # Exercise content checks independently of size, on an admitted session.
+    roles = Path("roles.txt")
+    saved = roles.read_bytes()
+    other = ssl.PEM_cert_to_DER_cert(Path("client.pem").read_text())
+    changed = hashlib.sha256(other).hexdigest().encode("ascii") + saved[64:]
+    if changed == saved or len(changed) != len(saved):
+        raise RuntimeError("expected different policy of equal length")
+
+    def replace(data):
+        tmp = Path("roles.next")
+        tmp.write_bytes(data)
+        tmp.replace(roles)
+        if roles.read_bytes() != data:
+            raise RuntimeError("role readback mismatch")
+
+    def require_close(stream):
+        try:
+            if stream.recv(1):
+                raise RuntimeError("unexpected data after policy change")
+        except (ConnectionResetError, ssl.SSLEOFError):
+            pass
+        if proc.poll() is not None:
+            raise RuntimeError("listener exited on policy change")
+
+    replace(changed)
+    data = json.dumps({"id": "after-change", "method": "daemon.health",
+                       "params": {"protocol_version": "0.4.0"}}).encode()
+    peer.sendall(struct.pack("!I", len(data)) + data)
+    require_close(peer)
+    print("PASS open connection closed on next read after equal-size role change")
+    replace(saved)
+    with socket.create_connection(endpoint, timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname="smoke.test") as retry:
+            require_close(retry)
+    print("PASS restoring policy bytes did not reopen admission before restart")
+
+
+def exercise(exe, hwnd, pid, identity, rollover=False, drift=False):
     der = ssl.PEM_cert_to_DER_cert(Path(identity + ".pem").read_text())
     Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
+    if rollover:
+        # Keep the prior leaf on the disposable list to isolate issuer validation.
+        old_der = ssl.PEM_cert_to_DER_cert(Path("old.pem").read_text())
+        with Path("roles.txt").open("a", encoding="ascii") as roles:
+            roles.write(hashlib.sha256(old_der).hexdigest() + " script\n")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_verify_locations("ca.pem")
@@ -99,6 +185,11 @@ def exercise(exe, hwnd, pid, identity):
                 if time.monotonic() > until:
                     raise TimeoutError("daemon readiness")
                 time.sleep(0.2)
+        if rollover:
+            check_issuer(raw, endpoint)
+            if proc.poll() is not None:
+                raise RuntimeError("listener exited after refusal")
+            raw = socket.create_connection(endpoint, timeout=5)
         if identity == "replacement":
             old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             old.minimum_version = old.maximum_version = ssl.TLSVersion.TLSv1_3
@@ -152,6 +243,8 @@ def exercise(exe, hwnd, pid, identity):
                 elif reply.get("error", {}).get("code") != "E_ACCESS_DENIED" or "result" in reply:
                     raise ValueError("expected scoped denial at " + rid)
                 print("PASS", identity, rid, method, "allowed" if allowed else "denied")
+            if drift:
+                check_policy_change(peer, endpoint, ctx, proc)
     finally:
         if proc.poll() is None:
             proc.kill()
