@@ -72,7 +72,9 @@ def issue():
 def check(exe, hwnd, pid):
     issue()
     exercise(exe, hwnd, pid, "client")
+    exercise(exe, hwnd, pid, "replacement", drift=True)
     exercise(exe, hwnd, pid, "replacement")
+    print("PASS original replacement read access restored after restart")
     for src, dst in (("ca.pem", "previous.pem"), ("replacement.pem", "old.pem"),
                      ("replacement.key", "old.key")):
         Path(src).rename(dst)
@@ -113,7 +115,45 @@ def check_issuer(raw, endpoint):
             raise RuntimeError("missing explicit certificate refusal")
 
 
-def exercise(exe, hwnd, pid, identity, rollover=False):
+def check_policy_change(peer, endpoint, ctx, proc):
+    # Exercise content checks independently of size, on an admitted session.
+    roles = Path("roles.txt")
+    saved = roles.read_bytes()
+    other = ssl.PEM_cert_to_DER_cert(Path("client.pem").read_text())
+    changed = hashlib.sha256(other).hexdigest().encode("ascii") + saved[64:]
+    if changed == saved or len(changed) != len(saved):
+        raise RuntimeError("expected different policy of equal length")
+
+    def replace(data):
+        tmp = Path("roles.next")
+        tmp.write_bytes(data)
+        tmp.replace(roles)
+        if roles.read_bytes() != data:
+            raise RuntimeError("role readback mismatch")
+
+    def require_close(stream):
+        try:
+            if stream.recv(1):
+                raise RuntimeError("unexpected data after policy change")
+        except (ConnectionResetError, ssl.SSLEOFError):
+            pass
+        if proc.poll() is not None:
+            raise RuntimeError("listener exited on policy change")
+
+    replace(changed)
+    data = json.dumps({"id": "after-change", "method": "daemon.health",
+                       "params": {"protocol_version": "0.4.0"}}).encode()
+    peer.sendall(struct.pack("!I", len(data)) + data)
+    require_close(peer)
+    print("PASS open connection closed on next read after equal-size role change")
+    replace(saved)
+    with socket.create_connection(endpoint, timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname="smoke.test") as retry:
+            require_close(retry)
+    print("PASS restoring policy bytes did not reopen admission before restart")
+
+
+def exercise(exe, hwnd, pid, identity, rollover=False, drift=False):
     der = ssl.PEM_cert_to_DER_cert(Path(identity + ".pem").read_text())
     Path("roles.txt").write_text(hashlib.sha256(der).hexdigest() + " script\n", encoding="ascii")
     if rollover:
@@ -203,6 +243,8 @@ def exercise(exe, hwnd, pid, identity, rollover=False):
                 elif reply.get("error", {}).get("code") != "E_ACCESS_DENIED" or "result" in reply:
                     raise ValueError("expected scoped denial at " + rid)
                 print("PASS", identity, rid, method, "allowed" if allowed else "denied")
+            if drift:
+                check_policy_change(peer, endpoint, ctx, proc)
     finally:
         if proc.poll() is None:
             proc.kill()
